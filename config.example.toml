@@ -1,0 +1,20 @@
+[capital]
+simulacao_usd = 1000          # só no modo simulacao
+
+[[lideres]]
+nome = "alpha"
+endereco = "0x0000000000000000000000000000000000000000"
+fatia_pct = 30
+
+[risco]
+teto_alavancagem_moeda = 5
+teto_alavancagem_conta = 3
+stop_diario_pct = 5
+moedas_permitidas = []         # vazio = todas
+moedas_bloqueadas = []
+
+[execucao]
+slippage_max_pct = 1.0
+reconcile_s = 10
+sim_slippage_pct = 0.05
+sim_taxa_pct = 0.045
