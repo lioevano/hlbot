@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from hlbot import logsetup
-from hlbot.config import ConfigError, Leader, Settings, load_settings
+from hlbot.config import HTTP_TIMEOUT_S, ConfigError, Leader, Settings, load_settings
 from hlbot.engine import Ctx, Engine, plan_order
 from hlbot.feed import FeedRestarted, LeaderPosEvent
 from hlbot.models import AccountState, Decision, LegState, OrderIntent, Source
@@ -218,7 +218,7 @@ class Bot:
         log.info("Líder %s: %s -> %g", event.leader, event.coin, event.new_pos)
         self._apply(event.leader, event.coin, event.new_pos, event.source, account.equity,
                     leader_eq)
-        self.sync_coin(event.coin, allow_increase=True)
+        self.sync_coin(event.coin, allow_increase=True, leader=event.leader)
         after = self._account("stop diário")
         if after is not None and self.daily_stop.update(after.equity, self.clock()):
             self.trigger_stop()
@@ -244,8 +244,12 @@ class Bot:
             log.warning("Não foi possível ajustar a alavancagem de %s", coin)
 
     def sync_coin(self, coin: str, account: AccountState | None = None,
-                  allow_increase: bool = True) -> None:
-        """Leva a posição real ao alvo. Aumentos só no caminho do evento (allow_increase)."""
+                  allow_increase: bool = True, leader: str | None = None) -> None:
+        """Leva a posição real ao alvo. Aumentos só no caminho do evento (allow_increase).
+
+        `leader`: líder do evento que disparou a sincronização; um aumento não
+        executado encolhe só a perna dele.
+        """
         info = self._coin_info(coin)
         mid = self.market.mid(coin)
         if info is None or mid is None:
@@ -279,18 +283,23 @@ class Bot:
                      "ok" if result.ok else "falhou", result.filled_sz,
                      f" ({result.error})" if result.error else "")
             account = self._account(f"após ordem {coin}")
-            if account is None:
-                if not intent.increase:
-                    return
-                # sem a conta: estima pela execução, para nunca perseguir o aumento
+            if account is None and not intent.increase:
+                return
+            if intent.increase:
+                # a leitura da conta pode atrasar em relação ao fill IOC: vale o maior
+                # (mesmo lado) entre o esperado pela execução e o lido
                 sign = 1 if intent.is_buy else -1
                 after = actual + sign * (result.filled_sz if result.ok else 0.0)
+                if account is not None:
+                    lido = account.positions.get(coin, 0.0)
+                    if lido * after >= 0 and abs(lido) > abs(after):
+                        after = lido
             else:
                 after = account.positions.get(coin, 0.0)
             if after == 0:
                 self._lev_set.pop(coin, None)
             if intent.increase:
-                self._persist(self.engine.shrink_to_actual(coin, after))
+                self._persist(self.engine.shrink_to_actual(coin, after, leader))
                 return
             flip_close = intent.reduce_only and target != 0 and (target > 0) != (actual > 0)
             if not (flip_close and result.ok and account is not None):
@@ -350,6 +359,25 @@ class Bot:
     def trigger_stop(self) -> None:
         log.error("STOP DIÁRIO disparado (referência %.2f); fechando tudo",
                   self.daily_stop.ref_equity)
+        # grava o stop antes de tudo: qualquer falha/Ctrl+C no fechamento ainda impede
+        # que o bot volte a operar no mesmo dia UTC
+        self.store.set_state("stop_dia", self._hoje())
+        self.engine.mark_all_ignored("stop")
+        self._persist()
+        try:
+            self._fechar_tudo()
+        except KeyboardInterrupt:
+            log.error("Stop interrompido (Ctrl+C); posições podem continuar abertas")
+        except Exception:  # noqa: BLE001
+            log.exception("Erro ao fechar posições no stop; posições podem continuar abertas")
+        try:
+            self.feed.stop()
+        except Exception:  # noqa: BLE001
+            log.exception("Falha ao parar o feed")
+        log.error("Bot encerrado pelo stop diário")
+        raise SystemExit(3)
+
+    def _fechar_tudo(self) -> None:
         restante: dict[str, float] | None = None
         for rodada in range(STOP_RODADAS):
             if rodada:
@@ -383,15 +411,6 @@ class Bot:
         elif restante:
             log.error("Stop: posições ainda abertas após %d rodadas: %s", STOP_RODADAS,
                       restante)
-        self.engine.mark_all_ignored("stop")
-        self._persist()
-        self.store.set_state("stop_dia", self._hoje())
-        try:
-            self.feed.stop()
-        except Exception:  # noqa: BLE001
-            log.exception("Falha ao parar o feed")
-        log.error("Bot encerrado pelo stop diário")
-        raise SystemExit(3)
 
     # ---------- loop ----------
 
@@ -447,8 +466,10 @@ def main() -> int:
     store = Store(settings.db_path)
     try:
         engine = Engine(settings.risco, settings.lideres, store.load_legs())
-        market = MarketData(Info(settings.exec_url or MAINNET_API_URL, skip_ws=True))
-        leaders_src = LeaderSource(Info(settings.leader_url, skip_ws=True))
+        market = MarketData(Info(settings.exec_url or MAINNET_API_URL, skip_ws=True,
+                                 timeout=HTTP_TIMEOUT_S))
+        leaders_src = LeaderSource(Info(settings.leader_url, skip_ws=True,
+                                        timeout=HTTP_TIMEOUT_S))
         executor = make_executor(settings, store, market)
     except Exception:  # noqa: BLE001 - rede/SDK na montagem
         log.exception("Falha ao preparar o bot")

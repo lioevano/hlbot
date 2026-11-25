@@ -404,3 +404,141 @@ def test_stop_repete_com_pausa_ate_zerar(tmp_path):
     assert len(closes) == 3
     assert len(sleeps) >= 2 and all(s == 2.0 for s in sleeps)
     assert store.get_state("stop_dia") == HOJE
+
+
+# ---------- revisão final ----------
+
+
+def _ctrl_c(_s):
+    raise KeyboardInterrupt
+
+
+def test_stop_interrompido_por_ctrl_c_grava_stop(tmp_path):
+    ex = FakeExecutor()
+    bot, store, _, _, feed = make_bot(tmp_path, executor=ex)
+    bot.startup()
+    bot.handle(ws("BTC", 10.0))
+    ex.fail_closes = 10
+    bot.sleep_fn = _ctrl_c
+    with pytest.raises(SystemExit) as e:
+        bot.trigger_stop()
+    assert e.value.code == 3
+    assert store.get_state("stop_dia") == HOJE
+    legs = store.load_legs()
+    assert legs and all(l.state == LegState.IGNORADA and l.reason == "stop"
+                        for l in legs.values())
+    assert feed.stopped == 1
+
+
+def test_stop_com_erro_ao_gravar_ordem_encerra(tmp_path):
+    ex = FakeExecutor()
+    bot, store, _, _, _ = make_bot(tmp_path, executor=ex)
+    bot.startup()
+    bot.handle(ws("BTC", 10.0))
+
+    def boom(*a, **k):
+        raise sqlite3.OperationalError("disco cheio")
+    store.log_order = boom
+    with pytest.raises(SystemExit) as e:
+        bot.trigger_stop()
+    assert e.value.code == 3
+    assert store.get_state("stop_dia") == HOJE
+    assert all(l.reason == "stop" for l in store.load_legs().values())
+
+
+def test_rejeicao_de_b_nao_encolhe_a(tmp_path):
+    ex = FakeExecutor()
+    lideres = (Leader("A", ADDR_A, 50.0), Leader("B", ADDR_B, 30.0))
+    bot, store, _, _, _ = make_bot(tmp_path, executor=ex, lideres=lideres)
+    bot.startup()
+    bot.handle(ws("BTC", 10.0, "A"))
+    assert ex.positions == {"BTC": pytest.approx(0.5)}
+    ex.reject_increase = True
+    bot.handle(ws("BTC", 10.0, "B"))
+    legs = store.load_legs()
+    assert legs[("A", "BTC")].ratio == pytest.approx(0.05)
+    assert legs[("B", "BTC")].state == LegState.IGNORADA
+    assert legs[("B", "BTC")].reason == "nao_executado"
+    bot.handle(ws("BTC", 0.0, "A"))
+    assert ex.positions == {}
+
+
+class LaggingExecutor(FakeExecutor):
+    """A primeira leitura da conta depois de cada ordem devolve o estado antigo."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self._velho = None
+
+    def send(self, intent, mid, coin_info):
+        self._velho = dict(self.positions)
+        return super().send(intent, mid, coin_info)
+
+    def account(self):
+        if self._velho is not None:
+            velho, self._velho = self._velho, None
+            return AccountState(self.equity, velho)
+        return super().account()
+
+
+def test_conta_atrasada_apos_fill_nao_encolhe(tmp_path):
+    ex = LaggingExecutor()
+    leaders = FakeLeaders()
+    bot, store, _, _, _ = make_bot(tmp_path, executor=ex, leaders=leaders)
+    bot.startup()
+    bot.handle(ws("BTC", 10.0))
+    leg = store.load_legs()[("A", "BTC")]
+    assert leg.state == LegState.SEGUINDO and leg.ratio == pytest.approx(0.05)
+    leaders.states[ADDR_A] = LeaderState(10000.0, {"BTC": 10.0}, {})
+    bot.reconcile()
+    assert ex.positions == {"BTC": pytest.approx(0.5)}
+    assert not any(o.reduce_only for o in ex.sent)
+
+
+def test_log_sdk_no_root_nao_vai_ao_arquivo(tmp_path):
+    root = logging.getLogger()
+    hl = logging.getLogger("hlbot")
+    antes = list(root.handlers)
+    niveis = (root.level, hl.level)
+    try:
+        logsetup.setup(tmp_path / "logs", [])
+        assert root.level == logging.INFO
+        logging.debug("payload-assinado")
+        logging.info("on_message-root")
+        logging.getLogger("hlbot.teste").debug("depuracao-hlbot")
+        logging.warning("aviso-root")
+        for h in root.handlers:
+            h.flush()
+        texto = (tmp_path / "logs" / "hlbot.log").read_text(encoding="utf-8")
+        assert "payload-assinado" not in texto
+        assert "on_message-root" not in texto
+        assert "depuracao-hlbot" in texto
+        assert "aviso-root" in texto
+    finally:
+        for h in list(root.handlers):
+            if h not in antes:
+                root.removeHandler(h)
+                h.close()
+        root.setLevel(niveis[0])
+        hl.setLevel(niveis[1])
+
+
+def test_main_clientes_info_com_timeout(tmp_path, monkeypatch):
+    import hyperliquid.info
+    import hlbot.executor
+    import hlbot.feed
+    chamadas = []
+
+    class FakeInfo:
+        def __init__(self, *a, **k):
+            chamadas.append(k)
+
+    s = settings(tmp_path)
+    monkeypatch.setattr(app, "load_settings", lambda: s)
+    monkeypatch.setattr(logsetup, "setup", lambda *a, **k: None)
+    monkeypatch.setattr(hyperliquid.info, "Info", FakeInfo)
+    monkeypatch.setattr(hlbot.executor, "make_executor", lambda *a: FakeExecutor())
+    monkeypatch.setattr(hlbot.feed, "LeaderFeed", lambda *a, **k: FakeFeed())
+    monkeypatch.setattr(Bot, "run", lambda self: self.store.close())
+    assert app.main() == 0
+    assert len(chamadas) == 2 and all(k.get("timeout") == 10 for k in chamadas)

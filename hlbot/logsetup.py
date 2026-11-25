@@ -48,6 +48,10 @@ class RedactFilter(logging.Filter):
         return True
 
 
+def _sem_root_abaixo_de_warning(record: logging.LogRecord) -> bool:
+    return record.name != "root" or record.levelno >= logging.WARNING
+
+
 def setup(log_dir: Path, secrets: Sequence[str]) -> None:
     log_dir = Path(log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -56,7 +60,10 @@ def setup(log_dir: Path, secrets: Sequence[str]) -> None:
         if getattr(h, _MARCA, False):
             root.removeHandler(h)
             h.close()
-    root.setLevel(logging.DEBUG)
+    # o SDK loga pelo logger raiz (payload assinado, cada mensagem WS): raiz em INFO,
+    # DEBUG só para o pacote hlbot
+    root.setLevel(logging.INFO)
+    logging.getLogger("hlbot").setLevel(logging.DEBUG)
 
     filtro = RedactFilter(secrets)
     fmt = logging.Formatter(FORMATO)
@@ -66,6 +73,7 @@ def setup(log_dir: Path, secrets: Sequence[str]) -> None:
     arquivo = RotatingFileHandler(log_dir / "hlbot.log", maxBytes=5_000_000, backupCount=5,
                                   encoding="utf-8")
     arquivo.setLevel(logging.DEBUG)
+    arquivo.addFilter(_sem_root_abaixo_de_warning)
     for h in (terminal, arquivo):
         h.setFormatter(fmt)
         h.addFilter(filtro)

@@ -15,6 +15,7 @@ Mode = Literal["simulacao", "testnet", "mainnet"]
 MODOS = ("simulacao", "testnet", "mainnet")
 MAX_LIDERES = 10
 _RE_ENDERECO = re.compile(r"^0x[0-9a-fA-F]{40}$")
+HTTP_TIMEOUT_S = 10  # timeout das chamadas REST do SDK (Info/Exchange)
 
 
 class ConfigError(Exception):
@@ -89,6 +90,18 @@ def _numero(secao: dict, chave: str, nome_secao: str) -> float:
     return float(valor)
 
 
+def _faixa(valor: float, chave: str, nome_secao: str, minimo: float, maximo: float | None,
+           min_incluso: bool = False, max_incluso: bool = True) -> float:
+    ok_min = valor >= minimo if min_incluso else valor > minimo
+    ok_max = maximo is None or (valor <= maximo if max_incluso else valor < maximo)
+    if not (ok_min and ok_max):
+        abre = "[" if min_incluso else "("
+        fecha = "" if maximo is None else ("]" if max_incluso else ")")
+        faixa = f"{abre}{minimo:g}, {'∞)' if maximo is None else f'{maximo:g}{fecha}'}"
+        raise ConfigError(f"[{nome_secao}] '{chave}' = {valor:g} fora da faixa {faixa}.")
+    return valor
+
+
 def _moedas(secao: dict, chave: str) -> frozenset[str]:
     valor = secao.get(chave, [])
     if not isinstance(valor, list) or not all(isinstance(m, str) for m in valor):
@@ -103,6 +116,8 @@ def _ler_lideres(dados: dict) -> tuple[Leader, ...]:
     if len(brutos) > MAX_LIDERES:
         raise ConfigError(f"No máximo {MAX_LIDERES} líderes são permitidos.")
     lideres = []
+    nomes: set[str] = set()
+    enderecos: set[str] = set()
     for i, item in enumerate(brutos, 1):
         nome = item.get("nome")
         endereco = item.get("endereco")
@@ -113,6 +128,12 @@ def _ler_lideres(dados: dict) -> tuple[Leader, ...]:
             raise ConfigError(f"Líder '{nome}': endereço inválido (esperado 0x + 40 hex).")
         if isinstance(fatia, bool) or not isinstance(fatia, (int, float)) or not 0 < fatia <= 100:
             raise ConfigError(f"Líder '{nome}': 'fatia_pct' deve estar entre 0 e 100.")
+        if nome in nomes:
+            raise ConfigError(f"Líder '{nome}' repetido: cada líder precisa de um nome único.")
+        if endereco.lower() in enderecos:
+            raise ConfigError(f"Líder '{nome}': endereço {endereco} já usado por outro líder.")
+        nomes.add(nome)
+        enderecos.add(endereco.lower())
         lideres.append(Leader(nome, endereco, float(fatia)))
     if sum(l.fatia_pct for l in lideres) > 100 + 1e-9:
         raise ConfigError("A soma das fatias dos líderes passa de 100%.")
@@ -161,25 +182,34 @@ def load_settings(
     execucao = _secao(dados, "execucao")
     capital = _secao(dados, "capital")
 
+    def num(secao: dict, chave: str, nome_secao: str, minimo: float, maximo: float | None,
+            **kw) -> float:
+        return _faixa(_numero(secao, chave, nome_secao), chave, nome_secao, minimo, maximo,
+                      **kw)
+
+    reconcile_s = (num(execucao, "reconcile_s", "execucao", 1, None, min_incluso=True)
+                   if "reconcile_s" in execucao else 10.0)
+
     return Settings(
         mode=mode,  # type: ignore[arg-type]
         account_address=conta,
         secret_key=segredo,
         lideres=_ler_lideres(dados),
         risco=RiskConfig(
-            teto_alavancagem_moeda=_numero(risco, "teto_alavancagem_moeda", "risco"),
-            teto_alavancagem_conta=_numero(risco, "teto_alavancagem_conta", "risco"),
-            stop_diario_pct=_numero(risco, "stop_diario_pct", "risco"),
+            teto_alavancagem_moeda=num(risco, "teto_alavancagem_moeda", "risco", 0, None),
+            teto_alavancagem_conta=num(risco, "teto_alavancagem_conta", "risco", 0, None),
+            stop_diario_pct=num(risco, "stop_diario_pct", "risco", 0, 100, max_incluso=False),
             moedas_permitidas=_moedas(risco, "moedas_permitidas"),
             moedas_bloqueadas=_moedas(risco, "moedas_bloqueadas"),
         ),
         execucao=ExecConfig(
-            slippage_max_pct=_numero(execucao, "slippage_max_pct", "execucao"),
-            reconcile_s=float(execucao.get("reconcile_s", 10)),
-            sim_slippage_pct=_numero(execucao, "sim_slippage_pct", "execucao"),
-            sim_taxa_pct=_numero(execucao, "sim_taxa_pct", "execucao"),
+            slippage_max_pct=num(execucao, "slippage_max_pct", "execucao", 0, 10),
+            reconcile_s=reconcile_s,
+            sim_slippage_pct=num(execucao, "sim_slippage_pct", "execucao", 0, 10,
+                                 min_incluso=True),
+            sim_taxa_pct=num(execucao, "sim_taxa_pct", "execucao", 0, 1, min_incluso=True),
         ),
-        capital_simulacao_usd=_numero(capital, "simulacao_usd", "capital"),
+        capital_simulacao_usd=num(capital, "simulacao_usd", "capital", 0, None),
         db_path=Path("data") / f"hlbot-{mode}.db",
         log_dir=Path("logs"),
     )

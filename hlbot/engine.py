@@ -240,14 +240,40 @@ class Engine:
         detail = f"tamanho {size:g} de {desired:g}" + (f" (cortado: {cut})" if cut else "")
         return Decision(leader, coin, "seguir", "abertura", detail)
 
-    def shrink_to_actual(self, coin: str, actual: float) -> list[Decision]:
+    def shrink_to_actual(
+        self, coin: str, actual: float, leader: str | None = None
+    ) -> list[Decision]:
+        """Reduz o alvo ao que existe (regra "nunca completar").
+
+        Com `leader`, a falta sai só da perna desse líder (o aumento que falhou);
+        sem ele (conferência), todas as pernas da moeda encolhem na mesma proporção.
+        """
         tgt = self.target(coin)
         if _is_zero(tgt) or abs(actual) >= abs(tgt):
             return []
         if not _is_zero(actual) and _sign(actual) != _sign(tgt):
             return []
+        out: list[Decision] = []
+        if leader is not None:
+            leg = self._legs.get((leader, coin))
+            if leg is not None and leg.state == LegState.SEGUINDO and not _is_zero(leg.leader_pos):
+                shortfall = abs(tgt) - abs(actual)
+                leg_size = abs(leg.leader_pos) * leg.ratio
+                new_size = leg_size - shortfall
+                if new_size <= EPS:
+                    leg.state = LegState.IGNORADA
+                    leg.reason = "nao_executado"
+                    out.append(Decision(leader, coin, "ignorar", "nao_executado", "aumento não executado"))
+                else:
+                    leg.ratio = new_size / abs(leg.leader_pos)
+                    out.append(Decision(leader, coin, "ajustar", "execucao_parcial",
+                                        f"perna {leg_size:g} -> {new_size:g}"))
+                self._touch(leg)
+                tgt = self.target(coin)
+                if _is_zero(tgt) or abs(actual) >= abs(tgt) - EPS:
+                    return out
+            # falta maior que a perna do líder (ou perna ausente): resto proporcional
         factor = 0.0 if _is_zero(actual) else abs(actual) / abs(tgt)
-        out = []
         for leg in self._legs.values():
             if leg.coin != coin or leg.state != LegState.SEGUINDO:
                 continue
@@ -284,12 +310,13 @@ def plan_order(
         if sz == 0:
             return None
         return OrderIntent(coin, actual < 0, sz, True, False)
-    if abs(delta) * px < MIN_NOTIONAL:
-        return None
     if not _is_zero(actual) and _sign(target) != _sign(actual):
-        # lados opostos: primeiro fecha; o resto fica para a próxima sincronização
+        # lados opostos: primeiro fecha (mesmo abaixo do mínimo, é reduce-only);
+        # o resto fica para a próxima sincronização
         close_sz = _trunc(abs(actual), sz_decimals)
         if close_sz > 0:
             return OrderIntent(coin, actual < 0, close_sz, True, False)
+    if abs(delta) * px < MIN_NOTIONAL:
+        return None
     increase = abs(target) > abs(actual)
     return OrderIntent(coin, delta > 0, abs(delta), not increase, increase)

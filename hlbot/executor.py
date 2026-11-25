@@ -133,9 +133,12 @@ def make_live_executor(settings) -> LiveExecutor:
     from hyperliquid.exchange import Exchange
     from hyperliquid.info import Info
 
+    from hlbot.config import HTTP_TIMEOUT_S
+
     wallet = Account.from_key(settings.secret_key)
-    exchange = Exchange(wallet, settings.exec_url, account_address=settings.account_address)
-    info = Info(settings.exec_url, skip_ws=True)
+    exchange = Exchange(wallet, settings.exec_url, account_address=settings.account_address,
+                        timeout=HTTP_TIMEOUT_S)
+    info = Info(settings.exec_url, skip_ws=True, timeout=HTTP_TIMEOUT_S)
     return LiveExecutor(exchange, info, settings.account_address,
                         settings.execucao.slippage_max_pct)
 

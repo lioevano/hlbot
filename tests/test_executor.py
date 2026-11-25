@@ -215,3 +215,36 @@ def test_leader_source():
     assert st.equity == 500.0 and st.positions == {"ETH": -2.5}
     assert st.leverage == {"ETH": (5, True)}
     assert src.leverage("0xabc", "ETH") == (3, False)
+
+
+def test_sim_short_pnl_e_virada(tmp_path):
+    ex, _ = _sim(tmp_path)
+    ex.send(_buy(sz=1.0, is_buy=False), 100.0, CI)  # short 1 @ 100
+    assert ex.account().positions == {"BTC": -1.0}
+    ex.market.mids["BTC"] = 90.0
+    assert ex.account().equity == pytest.approx(1010.0)
+    # compra 3 @ 90: fecha o short (+10) e abre long 2 @ 90
+    r = ex.send(_buy(sz=3.0), 90.0, CI)
+    assert r.ok and r.filled_sz == 3.0
+    acc = ex.account()
+    assert acc.positions == {"BTC": 2.0}
+    assert acc.equity == pytest.approx(1010.0)
+    assert ex.positions["BTC"] == (2.0, pytest.approx(90.0))
+    ex.market.mids["BTC"] = 95.0
+    assert ex.account().equity == pytest.approx(1020.0)
+
+
+class _Capturar:
+    def __init__(self, *args, **kwargs):
+        _Capturar.chamadas.append(kwargs)
+
+
+def test_live_clientes_com_timeout(escrever_config, monkeypatch):
+    import hyperliquid.exchange
+    import hyperliquid.info
+    _Capturar.chamadas = []
+    monkeypatch.setattr(hyperliquid.exchange, "Exchange", _Capturar)
+    monkeypatch.setattr(hyperliquid.info, "Info", _Capturar)
+    make_live_executor(_settings(escrever_config, "testnet"))
+    assert len(_Capturar.chamadas) == 2
+    assert all(k.get("timeout") == 10 for k in _Capturar.chamadas)

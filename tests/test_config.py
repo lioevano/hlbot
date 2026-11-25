@@ -83,3 +83,62 @@ def test_db_por_modo(escrever_config):
 def test_config_ausente_falha(tmp_path):
     with pytest.raises(ConfigError):
         load_settings(tmp_path / "nao_existe.toml", env={})
+
+
+# ---------- revisão final ----------
+
+
+def _trocar(caminho, antigo, novo):
+    texto = caminho.read_text(encoding="utf-8")
+    assert antigo in texto
+    caminho.write_text(texto.replace(antigo, novo), encoding="utf-8")
+    return caminho
+
+
+def test_nome_de_lider_duplicado_falha(escrever_config):
+    cfg = escrever_config([("a", ENDERECO, 30), ("a", "0x" + "b" * 40, 30)])
+    with pytest.raises(ConfigError):
+        load_settings(cfg, env={})
+
+
+def test_endereco_de_lider_duplicado_falha(escrever_config):
+    cfg = escrever_config([("a", "0x" + "a" * 40, 30), ("b", "0x" + "A" * 40, 30)])
+    with pytest.raises(ConfigError):
+        load_settings(cfg, env={})
+
+
+@pytest.mark.parametrize("antigo,novo", [
+    ("reconcile_s = 10", 'reconcile_s = "dez"'),
+    ("reconcile_s = 10", "reconcile_s = true"),
+    ("reconcile_s = 10", "reconcile_s = 0.5"),
+    ("stop_diario_pct = 5", "stop_diario_pct = 0"),
+    ("stop_diario_pct = 5", "stop_diario_pct = 100"),
+    ("slippage_max_pct = 1.0", "slippage_max_pct = 0"),
+    ("slippage_max_pct = 1.0", "slippage_max_pct = 10.5"),
+    ("teto_alavancagem_moeda = 5", "teto_alavancagem_moeda = 0"),
+    ("teto_alavancagem_conta = 3", "teto_alavancagem_conta = -1"),
+    ("simulacao_usd = 1000", "simulacao_usd = 0"),
+    ("sim_slippage_pct = 0.05", "sim_slippage_pct = -0.1"),
+    ("sim_slippage_pct = 0.05", "sim_slippage_pct = 11"),
+    ("sim_taxa_pct = 0.045", "sim_taxa_pct = -0.01"),
+    ("sim_taxa_pct = 0.045", "sim_taxa_pct = 1.5"),
+])
+def test_valores_fora_da_faixa_falham(escrever_config, antigo, novo):
+    cfg = _trocar(escrever_config(), antigo, novo)
+    with pytest.raises(ConfigError):
+        load_settings(cfg, env={})
+
+
+@pytest.mark.parametrize("antigo,novo", [
+    ("reconcile_s = 10", "reconcile_s = 1"),
+    ("slippage_max_pct = 1.0", "slippage_max_pct = 10"),
+    ("sim_slippage_pct = 0.05", "sim_slippage_pct = 0"),
+    ("sim_taxa_pct = 0.045", "sim_taxa_pct = 1"),
+])
+def test_limites_validos_aceitos(escrever_config, antigo, novo):
+    load_settings(_trocar(escrever_config(), antigo, novo), env={})
+
+
+def test_reconcile_s_ausente_usa_padrao(escrever_config):
+    cfg = _trocar(escrever_config(), "reconcile_s = 10\n", "")
+    assert load_settings(cfg, env={}).execucao.reconcile_s == 10

@@ -1,5 +1,23 @@
 import pytest
 
+from hlbot.store import Store
+
+
+@pytest.fixture(autouse=True)
+def _fechar_stores(monkeypatch):
+    """Fecha toda Store aberta no teste (evita ResourceWarning de conexão sqlite)."""
+    abertas = []
+    original = Store.__init__
+
+    def init(self, *a, **k):
+        original(self, *a, **k)
+        abertas.append(self)
+
+    monkeypatch.setattr(Store, "__init__", init)
+    yield
+    for st in abertas:
+        st.close()
+
 
 @pytest.fixture
 def escrever_config(tmp_path):

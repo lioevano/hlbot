@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from hyperliquid.info import Info
 from hyperliquid.utils.constants import MAINNET_API_URL
 
-from hlbot.config import Leader
+from hlbot.config import HTTP_TIMEOUT_S, Leader
 from hlbot.models import Source
 
 log = logging.getLogger("hlbot.feed")
@@ -60,7 +60,8 @@ class LeaderFeed:
                  check_s: float = 5.0, backoff_base_s: float = 1.0):
         self._leaders = list(leaders)
         self._out = out
-        self._factory = info_factory or (lambda: Info(MAINNET_API_URL, skip_ws=False))
+        self._factory = info_factory or (lambda: Info(MAINNET_API_URL, skip_ws=False,
+                                                             timeout=HTTP_TIMEOUT_S))
         self._check_s = check_s
         self._backoff_base = backoff_base_s
         self._names = {l.endereco.lower(): l.nome for l in self._leaders}

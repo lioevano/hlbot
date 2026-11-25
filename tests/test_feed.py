@@ -102,3 +102,12 @@ def test_reconecta_quando_thread_morre():
         t0 = time.time()
         feed.stop()
         assert time.time() - t0 < 1
+
+
+def test_feed_info_padrao_com_timeout(monkeypatch):
+    import hlbot.feed
+    chamadas = []
+    monkeypatch.setattr(hlbot.feed, "Info", lambda *a, **k: chamadas.append(k))
+    f = LeaderFeed([Leader("alfa", ADDR, 10.0)], queue.Queue())
+    f._factory()
+    assert chamadas and chamadas[0].get("timeout") == 10

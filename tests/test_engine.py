@@ -432,3 +432,33 @@ def test_plan_order_delta_sem_perder_lote():
     assert plan_order("BTC", 0.7, 0.4, 100, 3) == OrderIntent("BTC", True, 0.3, False, True)
     assert plan_order("BTC", 0.4, 0.7, 100, 3) == OrderIntent("BTC", False, 0.3, True, False)
     assert plan_order("BTC", -0.7, -0.4, 100, 3) == OrderIntent("BTC", False, 0.3, False, True)
+
+
+# ---------- revisão final ----------
+
+
+def test_shrink_corta_so_a_perna_do_lider():
+    e = engine()
+    e.on_leader_change("A", "BTC", 10, WS, ctx())  # 0.5 (ratio 0.05)
+    e.on_leader_change("B", "BTC", 10, WS, ctx(total=50))  # 0.3 (ratio 0.03)
+    ds = e.shrink_to_actual("BTC", 0.5, leader="B")  # aumento de B rejeitado
+    assert [(d.leader, d.reason) for d in ds] == [("B", "nao_executado")]
+    assert leg(e, "A").ratio == pytest.approx(0.05)
+    assert leg(e, "A").state == LegState.SEGUINDO
+    assert leg(e, "B").state == LegState.IGNORADA and leg(e, "B").reason == "nao_executado"
+    e.on_leader_change("A", "BTC", 0, WS, ctx())
+    assert e.target("BTC") == 0
+
+
+def test_shrink_parcial_do_lider():
+    e = engine()
+    e.on_leader_change("A", "BTC", 10, WS, ctx())
+    e.on_leader_change("B", "BTC", 10, WS, ctx(total=50))
+    e.shrink_to_actual("BTC", 0.6, leader="B")  # B executou 0.1 de 0.3
+    assert leg(e, "A").ratio == pytest.approx(0.05)
+    assert leg(e, "B").ratio == pytest.approx(0.01)
+    assert e.target("BTC") == pytest.approx(0.6)
+
+
+def test_plan_order_residuo_lado_oposto_abaixo_minimo_fecha():
+    assert plan_order("X", 0.05, -0.03, 100, 2) == OrderIntent("X", True, 0.03, True, False)
