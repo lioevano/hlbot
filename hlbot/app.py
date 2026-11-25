@@ -19,6 +19,7 @@ from hlbot.store import Store
 log = logging.getLogger("hlbot.app")
 
 STOP_RODADAS = 5
+STOP_PAUSA_S = 2.0
 
 
 def _perp_principal(coin: str) -> bool:
@@ -33,7 +34,8 @@ class Bot:
     def __init__(self, settings: Settings, store: Store, engine: Engine, executor, market,
                  leaders_src, feed, clock: Callable[[], datetime] = _utc_now,
                  input_fn: Callable[[str], str] = input,
-                 events: queue.Queue | None = None):
+                 events: queue.Queue | None = None,
+                 sleep_fn: Callable[[float], None] = time.sleep):
         self.settings = settings
         self.store = store
         self.engine = engine
@@ -44,6 +46,8 @@ class Bot:
         self.clock = clock
         self.input_fn = input_fn
         self.events = events if events is not None else queue.Queue()
+        self.sleep_fn = sleep_fn
+        self._reconciling = False
         self.daily_stop = DailyStop(settings.risco.stop_diario_pct)
         self._leaders: dict[str, Leader] = {l.nome: l for l in settings.lideres}
         self._leader_eq: dict[str, float] = {}
@@ -115,6 +119,9 @@ class Bot:
     def _sync_leaders(self, source: Source, account_equity: float) -> None:
         """Lê o estado de cada líder e aplica as mudanças (falha num líder → pula ele)."""
         for nome, leader in self._leaders.items():
+            if source == Source.RECONCILE:
+                # eventos WS já na fila valem antes do REST (senão viram "perdida")
+                self._drain()
             try:
                 st = self.leaders_src.state(leader.endereco)
             except Exception:  # noqa: BLE001 - rede
@@ -306,14 +313,35 @@ class Bot:
             self.store.log_equity(final.equity)
         return final
 
+    def _drain(self) -> None:
+        """Processa os eventos já enfileirados (sem esperar)."""
+        while True:
+            try:
+                ev = self.events.get_nowait()
+            except queue.Empty:
+                return
+            if isinstance(ev, FeedRestarted) and self._reconciling:
+                continue  # já estamos conferindo
+            try:
+                self.handle(ev)
+            except Exception:  # noqa: BLE001
+                log.exception("Erro ao processar evento %r", ev)
+
     def reconcile(self) -> None:
-        if not self._refresh_mids("conferência"):
+        if self._reconciling:
             return
-        account = self._account("conferência")
-        if account is None:
-            return
-        self._sync_leaders(Source.RECONCILE, account.equity)
-        final = self.reconcile_account()
+        self._reconciling = True
+        try:
+            self._drain()
+            if not self._refresh_mids("conferência"):
+                return
+            account = self._account("conferência")
+            if account is None:
+                return
+            self._sync_leaders(Source.RECONCILE, account.equity)
+            final = self.reconcile_account()
+        finally:
+            self._reconciling = False
         if final is not None and self.daily_stop.update(final.equity, self.clock()):
             self.trigger_stop()
 
@@ -323,7 +351,9 @@ class Bot:
         log.error("STOP DIÁRIO disparado (referência %.2f); fechando tudo",
                   self.daily_stop.ref_equity)
         restante: dict[str, float] | None = None
-        for _ in range(STOP_RODADAS):
+        for rodada in range(STOP_RODADAS):
+            if rodada:
+                self.sleep_fn(STOP_PAUSA_S)
             self._refresh_mids("stop")
             account = self._account("stop")
             if account is None:

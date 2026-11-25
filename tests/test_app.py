@@ -1,4 +1,5 @@
 import logging
+import queue
 import sqlite3
 from datetime import datetime, timezone
 
@@ -76,6 +77,7 @@ class FakeExecutor:
         self.sent = []
         self.lev = []
         self.fail_account = False
+        self.fail_closes = 0
 
     def account(self):
         if self.fail_account:
@@ -90,6 +92,9 @@ class FakeExecutor:
         self.sent.append(intent)
         if intent.increase and self.reject_increase:
             return OrderResult(False, 0.0, None, "rejeitada")
+        if intent.reduce_only and self.fail_closes > 0:
+            self.fail_closes -= 1
+            return OrderResult(False, 0.0, None, "sem liquidez")
         sign = 1 if intent.is_buy else -1
         new = round(self.positions.get(intent.coin, 0.0) + sign * intent.sz, 9)
         if new == 0:
@@ -102,6 +107,9 @@ class FakeExecutor:
 class FakeQueue:
     def get(self, timeout=None):
         raise KeyboardInterrupt
+
+    def get_nowait(self):
+        raise queue.Empty
 
 
 def settings(tmp_path, mode="simulacao", lideres=None):
@@ -119,7 +127,7 @@ def settings(tmp_path, mode="simulacao", lideres=None):
 
 
 def make_bot(tmp_path, executor=None, leaders=None, market=None, mode="simulacao",
-             lideres=None, store=None, input_fn=input, events=None):
+             lideres=None, store=None, input_fn=input, events=None, sleeps=None):
     s = settings(tmp_path, mode, lideres)
     store = store or Store(s.db_path)
     market = market or FakeMarket()
@@ -128,7 +136,8 @@ def make_bot(tmp_path, executor=None, leaders=None, market=None, mode="simulacao
     engine = Engine(s.risco, s.lideres, store.load_legs())
     feed = FakeFeed()
     bot = Bot(s, store, engine, executor, market, leaders or FakeLeaders(), feed,
-              clock=lambda: AGORA, input_fn=input_fn, events=events)
+              clock=lambda: AGORA, input_fn=input_fn, events=events,
+              sleep_fn=(sleeps.append if sleeps is not None else lambda s: None))
     return bot, store, executor, market, feed
 
 
@@ -350,3 +359,48 @@ def test_log_nao_vaza_segredo(tmp_path, caplog):
             if h not in antes:
                 root.removeHandler(h)
                 h.close()
+
+
+def test_evento_na_fila_antes_da_conferencia_nao_vira_perdida(tmp_path):
+    ex = FakeExecutor()
+    leaders = FakeLeaders()
+    events = queue.Queue()
+    bot, store, _, _, _ = make_bot(tmp_path, executor=ex, leaders=leaders, events=events)
+    bot.startup()
+    leaders.states[ADDR_A] = LeaderState(10000.0, {"BTC": 10.0}, {})  # REST já vê o fill
+    events.put(ws("BTC", 10.0))  # evento WS ainda na fila
+    bot.reconcile()
+    leg = store.load_legs()[("A", "BTC")]
+    assert leg.state == LegState.SEGUINDO
+    assert ex.positions == {"BTC": pytest.approx(0.5)}
+    assert events.empty()
+
+
+def test_aumento_na_fila_antes_da_conferencia_e_copiado(tmp_path):
+    ex = FakeExecutor()
+    leaders = FakeLeaders()
+    events = queue.Queue()
+    bot, _, _, _, _ = make_bot(tmp_path, executor=ex, leaders=leaders, events=events)
+    bot.startup()
+    bot.handle(ws("BTC", 10.0))
+    leaders.states[ADDR_A] = LeaderState(10000.0, {"BTC": 20.0}, {})
+    events.put(ws("BTC", 20.0))
+    bot.reconcile()
+    assert ex.positions == {"BTC": pytest.approx(1.0)}
+
+
+def test_stop_repete_com_pausa_ate_zerar(tmp_path):
+    ex = FakeExecutor()
+    sleeps = []
+    bot, store, _, _, _ = make_bot(tmp_path, executor=ex, sleeps=sleeps)
+    bot.startup()
+    bot.handle(ws("BTC", 10.0))
+    ex.fail_closes = 2
+    with pytest.raises(SystemExit) as e:
+        bot.trigger_stop()
+    assert e.value.code == 3
+    assert ex.positions == {}
+    closes = [o for o in ex.sent if o.reduce_only]
+    assert len(closes) == 3
+    assert len(sleeps) >= 2 and all(s == 2.0 for s in sleeps)
+    assert store.get_state("stop_dia") == HOJE
