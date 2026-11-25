@@ -442,13 +442,15 @@ class Bot:
         log.error("Bot encerrado pelo stop diário")
         raise SystemExit(3)
 
-    def _fechar_tudo(self) -> None:
+    def _fechar_tudo(self, rotulo: str = "Stop") -> dict[str, float] | None:
+        """Envia ordens reduce-only até zerar a conta. Devolve o que sobrou aberto
+        ({} = conta zerada confirmada; None = não foi possível ler a conta)."""
         restante: dict[str, float] | None = None
         for rodada in range(STOP_RODADAS):
             if rodada:
                 self.sleep_fn(STOP_PAUSA_S)
-            self._refresh_mids("stop")
-            account = self._account("stop")
+            self._refresh_mids(rotulo.lower())
+            account = self._account(rotulo.lower())
             if account is None:
                 continue
             restante = {c: p for c, p in account.positions.items() if p != 0}
@@ -458,7 +460,8 @@ class Bot:
                 info = self._coin_info(coin)
                 mid = self.market.mid(coin)
                 if info is None or mid is None:
-                    log.error("Stop: sem preço/metadados de %s; não foi possível fechar", coin)
+                    log.error("%s: sem preço/metadados de %s; não foi possível fechar",
+                              rotulo, coin)
                     continue
                 sz = round_size(abs(pos), info.sz_decimals)
                 if sz <= 0:
@@ -466,16 +469,62 @@ class Bot:
                 intent = OrderIntent(coin, pos < 0, sz, True, False)
                 result = self.executor.send(intent, mid, info)
                 self.store.log_order(intent, result, mid)
-                log.info("Stop: fechando %s %g: %s", coin, sz, "ok" if result.ok else
+                log.info("%s: fechando %s %g: %s", rotulo, coin, sz, "ok" if result.ok else
                          f"falhou ({result.error})")
         else:
-            account = self._account("stop")
-            restante = account.positions if account is not None else restante
+            account = self._account(rotulo.lower())
+            if account is not None:
+                restante = {c: p for c, p in account.positions.items() if p != 0}
         if restante is None:
-            log.error("Stop: não foi possível confirmar que a conta está zerada")
+            log.error("%s: não foi possível confirmar que a conta está zerada", rotulo)
         elif restante:
-            log.error("Stop: posições ainda abertas após %d rodadas: %s", STOP_RODADAS,
+            log.error("%s: posições ainda abertas após %d rodadas: %s", rotulo, STOP_RODADAS,
                       restante)
+        return restante
+
+    # ---------- comando fechar ----------
+
+    def fechar(self) -> int:
+        """Comando `python -m hlbot fechar`: fecha todas as posições da conta (com
+        confirmação) e marca as pernas como ignoradas até o líder zerar, para que o
+        bot não reabra essas posições na próxima partida."""
+        try:
+            if not self._refresh_mids("fechar"):
+                return 1
+            account = self._account("fechar")
+            if account is None:
+                return 1
+            abertas = {c: p for c, p in account.positions.items() if p != 0}
+            if not abertas:
+                print(f"Nenhuma posição aberta ({self.settings.mode}).")
+            else:
+                print(f"Posições abertas ({self.settings.mode}):")
+                for coin, pos in sorted(abertas.items()):
+                    mid = self.market.mid(coin)
+                    valor = f"  ~US$ {abs(pos) * mid:,.2f}" if mid else ""
+                    lado = "comprado" if pos > 0 else "vendido"
+                    print(f"  {coin}: {lado} {abs(pos):g}{valor}")
+                print("Pare o bot antes (Ctrl+C), senão ele pode reabrir as posições.")
+                resposta = self.input_fn(
+                    f"Digite FECHAR para fechar {len(abertas)} posição(ões) a mercado: ")
+                if resposta.strip() != "FECHAR":
+                    print("Cancelado; nada foi enviado.")
+                    return 1
+            self.engine.mark_all_ignored("fechar")
+            self._persist()
+            if not abertas:
+                return 0
+            restante = self._fechar_tudo("Fechar")
+            if restante == {}:
+                print("Conta zerada.")
+                return 0
+            print("Atenção: não foi possível confirmar que tudo fechou; veja o log e o site.")
+            return 1
+        except KeyboardInterrupt:
+            log.error("Fechar interrompido (Ctrl+C); posições podem continuar abertas")
+            return 1
+        finally:
+            self.store.close()
 
     # ---------- loop ----------
 
@@ -513,7 +562,11 @@ class Bot:
             self.store.close()
 
 
-def main() -> int:
+def main(argv: list[str] | tuple[str, ...] = ()) -> int:
+    argv = list(argv)
+    if argv not in ([], ["fechar"]):
+        print("Uso: python -m hlbot [fechar]")
+        return 1
     try:
         settings = load_settings()
     except ConfigError as e:
@@ -543,6 +596,8 @@ def main() -> int:
     events: queue.Queue = queue.Queue()
     feed = LeaderFeed(settings.lideres, events)
     bot = Bot(settings, store, engine, executor, market, leaders_src, feed, events=events)
+    if argv == ["fechar"]:
+        return bot.fechar()
     try:
         bot.run()
     except SystemExit as e:

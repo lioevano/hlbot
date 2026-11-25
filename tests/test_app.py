@@ -689,3 +689,84 @@ def test_partida_com_falha_de_abstracao_da_conta_sai_1(tmp_path):
     assert e.value.code == 1
     assert store.get_state("stop_ref") is None and store.get_state("stop_dia") is None
     assert feed.started == 0
+
+
+# ---------- comando fechar ----------
+
+
+def test_fechar_com_confirmacao_zera_e_ignora_pernas(tmp_path, capsys):
+    ex = FakeExecutor()
+    respostas = []
+    bot, store, _, _, _ = make_bot(tmp_path, executor=ex,
+                                   input_fn=lambda p: respostas.append(p) or "FECHAR")
+    bot.startup()
+    bot.handle(ws("BTC", 10.0))
+    ex.positions["ETH"] = -2.0
+    assert bot.fechar() == 0
+    assert ex.positions == {}
+    assert respostas and "2 posição" in respostas[0]
+    closes = [o for o in ex.sent if o.reduce_only]
+    assert {o.coin for o in closes} == {"BTC", "ETH"}
+    assert next(o for o in closes if o.coin == "ETH").is_buy
+    store2 = Store(tmp_path / "t.db")
+    legs = store2.load_legs()
+    assert legs and all(l.state == LegState.IGNORADA and l.reason == "fechar"
+                        for l in legs.values())
+    store2.close()
+    assert "Conta zerada" in capsys.readouterr().out
+
+
+def test_fechar_sem_confirmacao_nao_envia(tmp_path, capsys):
+    ex = FakeExecutor({"BTC": 1.0})
+    bot, store, _, _, _ = make_bot(tmp_path, executor=ex, input_fn=lambda p: "nao")
+    assert bot.fechar() == 1
+    assert ex.sent == [] and ex.positions == {"BTC": 1.0}
+    assert "Cancelado" in capsys.readouterr().out
+
+
+def test_fechar_sem_posicoes_nao_pergunta(tmp_path, capsys):
+    def nao_pergunte(p):
+        raise AssertionError("não deveria perguntar")
+    ex = FakeExecutor()
+    bot, _, _, _, _ = make_bot(tmp_path, executor=ex, input_fn=nao_pergunte)
+    assert bot.fechar() == 0
+    assert ex.sent == []
+    assert "Nenhuma posição" in capsys.readouterr().out
+
+
+def test_fechar_que_nao_zera_retorna_erro(tmp_path):
+    ex = FakeExecutor({"BTC": 1.0})
+    ex.fail_closes = 100
+    bot, _, _, _, _ = make_bot(tmp_path, executor=ex, input_fn=lambda p: "FECHAR")
+    assert bot.fechar() == 1
+    assert ex.positions == {"BTC": 1.0}
+    assert len([o for o in ex.sent if o.reduce_only]) == app.STOP_RODADAS
+
+
+def test_fechar_conta_ilegivel_retorna_erro(tmp_path):
+    ex = FakeExecutor({"BTC": 1.0})
+    ex.fail_account = True
+    bot, _, _, _, _ = make_bot(tmp_path, executor=ex, input_fn=lambda p: "FECHAR")
+    assert bot.fechar() == 1
+    assert ex.sent == []
+
+
+def test_main_argumento_desconhecido(capsys):
+    assert app.main(["fecha"]) == 1
+    assert "Uso:" in capsys.readouterr().out
+
+
+def test_main_fechar_chama_comando(tmp_path, monkeypatch):
+    import hyperliquid.info
+    import hlbot.executor
+    import hlbot.feed
+
+    s = settings(tmp_path)
+    monkeypatch.setattr(app, "load_settings", lambda: s)
+    monkeypatch.setattr(logsetup, "setup", lambda *a, **k: None)
+    monkeypatch.setattr(hyperliquid.info, "Info", lambda *a, **k: None)
+    monkeypatch.setattr(hlbot.executor, "make_executor", lambda *a: FakeExecutor())
+    monkeypatch.setattr(hlbot.feed, "LeaderFeed", lambda *a, **k: FakeFeed())
+    monkeypatch.setattr(Bot, "run", lambda self: pytest.fail("não deveria rodar o bot"))
+    monkeypatch.setattr(Bot, "fechar", lambda self: 7)
+    assert app.main(["fechar"]) == 7

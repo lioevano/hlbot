@@ -120,9 +120,29 @@ então começa a ouvir os eventos.
 
 ### Ctrl+C
 
-Encerra o bot de forma limpa e **não fecha posições**. O log mostra
+Encerra o bot de forma limpa e **não fecha posições** (para isso, use o comando
+`fechar` abaixo). O log mostra
 "Encerrado sem fechar posições". As posições abertas continuam na conta; ao
 subir de novo, o bot retoma a partir do que está salvo no banco.
+
+### Fechar todas as posições (`fechar`)
+
+Primeiro pare o bot com Ctrl+C. Depois, no mesmo modo (`MODE` do `.env`):
+
+```powershell
+.\.venv\Scripts\python.exe -m hlbot fechar
+```
+
+O comando lista as posições abertas da conta e pede que você digite `FECHAR`.
+Com a confirmação, envia ordens a mercado reduce-only (mesmo slippage máximo do
+bot) e repete até 5 rodadas, com 2 s entre elas, até a conta zerar. Também marca
+todas as pernas como "ignorada até zerar". Assim, quando o bot subir de novo, ele
+não reabre essas posições e só volta a copiar cada líder numa moeda depois que
+o líder zerar e abrir de novo. Se não houver posições, nada é enviado.
+
+Saída `0` quando a conta zerou (ou já estava zerada). Saída `1` se você não
+digitou `FECHAR`, se a conta não pôde ser lida ou se sobrou posição aberta.
+Nesse caso, confira o log e o site da Hyperliquid.
 
 ### Códigos de saída
 
