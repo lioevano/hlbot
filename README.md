@@ -10,22 +10,25 @@ com tamanho proporcional ao capital e travas de risco.
   e conferência por REST a cada `reconcile_s` segundos).
 - Cada líder recebe uma **fatia** do seu capital (`fatia_pct`; a soma não pode
   passar de 100%). Se o líder usa N% do patrimônio dele, você usa N% da fatia dele.
-- **Segue o delta, sem esperar o líder zerar.** Se o bot não copiou a abertura
-  (o líder já estava posicionado na partida, a abertura foi perdida, o stop
-  disparou, você rodou `fechar` etc.), a perna começa com **tamanho 0** e passa a
-  copiar os **aumentos seguintes** do líder vistos pelo WebSocket.
-  - Aumento: compra Δ × (fatia × seu patrimônio ÷ patrimônio do líder), com a
-    proporção calculada na hora e cortada pelos tetos.
-  - Redução: vende na mesma proporção da redução do líder (o líder vendeu 50%,
-    o bot vende 50% do que tem naquela perna). Só zera quando o líder zerar.
-- Se um líder aumenta no lado oposto da posição líquida que a conta tem na moeda
-  (por causa de outro líder), **só aquele aumento** é pulado; a perna continua
-  seguindo. O mesmo vale para moeda bloqueada ou indisponível.
-- **Nunca completa depois:** se um teto (de moeda ou de conta) cortou uma abertura
-  ou um aumento, a proporção daquela perna é reduzida de vez. O bot não compra a
-  diferença mais tarde. Do mesmo modo, uma abertura que ele perdeu (WebSocket caiu,
-  bot desligado) não é seguida atrasada; reduções e zeragens perdidas são sempre
-  aplicadas.
+- **Entra na posição atual do líder.** Ao ligar, o bot abre a posição que cada
+  líder tem agora em cada moeda, na proporção da fatia: posição do líder ×
+  (fatia × seu patrimônio ÷ patrimônio do líder), cortada pelos tetos. O mesmo vale
+  para uma moeda que o líder abrir enquanto o bot está desligado ou com o
+  WebSocket caído (entra na conferência seguinte).
+  - Os tetos são aplicados na ordem dos líderes no `config.toml`: com a conta
+    perto do teto, os primeiros ficam com o espaço.
+  - O preço de entrada é o de agora, não o do líder.
+- Depois de entrar, **segue as mudanças**:
+  - Aumento visto pelo WebSocket: compra Δ × proporção do momento (com tetos).
+    Um aumento visto só na conferência não é perseguido.
+  - Redução: vende na mesma proporção da redução do líder. Só zera quando o líder
+    zerar.
+- **Perna em 0** (stop diário, `fechar`, ordem não executada, conflito, moeda
+  bloqueada ou sem preço): na próxima mudança do líder naquela moeda, ou na
+  próxima partida do bot, entra de novo na posição atual dele.
+- **Conflito:** se a conta está do lado oposto na moeda (por causa de outro
+  líder), a entrada ou o aumento daquele líder é pulado; ele tenta de novo na
+  próxima mudança.
 - Ordens a mercado (IOC) com slippage máximo configurável. Diferenças abaixo de
   US$10 não são enviadas (exceto o fechamento total, que sempre vai): elas se
   acumulam no alvo e saem quando a soma passar de US$10.
@@ -142,8 +145,8 @@ Primeiro pare o bot com Ctrl+C. Depois, no mesmo modo (`MODE` do `.env`):
 O comando lista as posições abertas da conta e pede que você digite `FECHAR`.
 Com a confirmação, envia ordens a mercado reduce-only (mesmo slippage máximo do
 bot) e repete até 5 rodadas, com 2 s entre elas, até a conta zerar. Também põe
-todas as pernas com tamanho 0. Assim, quando o bot subir de novo, ele não reabre
-essas posições e só copia os próximos aumentos dos líderes. Se não houver
+todas as pernas com tamanho 0. Atenção: quando o bot subir de novo, ele entra
+outra vez nas posições atuais dos líderes (é a regra de partida). Se não houver
 posições, nada é enviado.
 
 Saída `0` quando a conta zerou (ou já estava zerada). Saída `1` se você não
@@ -166,7 +169,7 @@ Nesse caso, confira o log e o site da Hyperliquid.
 A referência é o patrimônio às 00:00 UTC (ou o do primeiro start do dia, se este for depois) e é mantida ao reiniciar no mesmo dia UTC. Ao disparar, o bot fecha todas as
 posições (reduce-only), põe todas as pernas com tamanho 0, grava o dia no banco
 e encerra com código 3. No dia seguinte (UTC) ele volta a rodar sem reabrir o que
-foi fechado: só copia aberturas novas e os próximos aumentos dos líderes.
+foi fechado e entra nas posições atuais dos líderes, como em qualquer partida.
 
 O patrimônio é o valor da conta de perps; em contas unificadas (ou portfolio
 margin) soma-se o USDC spot, que é a garantia dos perps. Uma leitura 0 ou

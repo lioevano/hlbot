@@ -58,6 +58,7 @@ class Bot:
         self._leader_eq: dict[str, float] = {}
         self._lev_set: dict[str, tuple[int, bool]] = {}
         self._sem_dados_avisado: set[tuple[str, str]] = set()
+        self._entradas: set[str] = set()
 
     # ---------- utilidades ----------
 
@@ -120,7 +121,11 @@ class Bot:
         if old != new_pos:
             self.store.log_leader_event(leader, coin, old, new_pos, source)
         ctx = self._ctx(coin, account_equity, leader_equity)
-        self._persist(self.engine.on_leader_change(leader, coin, new_pos, source, ctx))
+        decisions = self.engine.on_leader_change(leader, coin, new_pos, source, ctx)
+        if any(d.action == "seguir" for d in decisions):
+            # entrada na posição atual: a conferência pode comprar esta moeda
+            self._entradas.add(coin)
+        self._persist(decisions)
 
     def _sync_leaders(self, source: Source, account_equity: float) -> None:
         """Lê o estado de cada líder e aplica as mudanças (falha num líder → pula ele)."""
@@ -379,7 +384,8 @@ class Bot:
             pos = account.positions.get(coin, 0.0)
             if pos != 0 and not self.engine.legs_for(coin):
                 log.warning("Posição órfã em %s (%g) sem perna; fechando", coin, pos)
-            self.sync_coin(coin, account, allow_increase=False)
+            self.sync_coin(coin, account, allow_increase=coin in self._entradas)
+            self._entradas.discard(coin)
         final = self._account("conferência")
         if final is not None and math.isfinite(final.equity):
             self.store.log_equity(final.equity)

@@ -36,3 +36,14 @@ executada, pós-stop, pós-`fechar`, conflito) ficava parada para sempre.
 ## Fica com o construtor
 Nomes de decisão/motivo nos logs; o estado `IGNORADA` pode continuar no enum só para ler
 bancos antigos.
+
+## Atualização: entrar na posição atual (2026-11-25)
+Na testnet, só o delta gerava centavos (fatia de US$100 contra líderes de milhões),
+e nenhuma ordem chegava a US$10. O usuário escolheu **entrar na posição atual**:
+- Abertura vista fora do WS (partida, conferência) entra na posição atual do líder ×
+  proporção do momento, com tetos (antes: tamanho 0).
+- Perna com tamanho 0 entra na posição atual na próxima mudança do líder, ou na partida
+  mesmo sem mudança (pós-stop no dia seguinte, pós-`fechar`).
+- Virada de lado vista fora do WS entra no lado novo.
+- A conferência pode comprar as moedas que tiveram entrada nela; aumentos de pernas
+  já ativas vistos fora do WS continuam não perseguidos.

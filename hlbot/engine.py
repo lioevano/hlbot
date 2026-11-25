@@ -127,25 +127,20 @@ class Engine:
         old = leg.leader_pos
         old_side = _sign(old) or leg.side
 
-        # SEGUINDO
         if new_side == 0:
             self._remove(key)
             return [Decision(leader, coin, "zerar", "zeragem", "líder zerou")]
 
+        if _is_zero(leg.ratio) and (new_pos != old or source == Source.STARTUP):
+            # perna em 0 (stop, fechar, conflito, não executada...): entra na posição
+            # atual do líder na próxima mudança dele ou na partida
+            self._remove(key)
+            return [self._open(leader, coin, new_pos, source, ctx)]
+
         if new_side != old_side:
-            if source == Source.WS:
-                old_notional = abs(old * leg.ratio) * ctx.px
-                self._remove(key)
-                return [
-                    self._open(leader, coin, new_pos, source, ctx, freed_notional=old_notional)
-                ]
-            leg.side = new_side
-            leg.leader_pos = new_pos
-            leg.ratio = 0.0
-            leg.reason = "virada_perdida"
-            self._touch(leg)
-            return [Decision(leader, coin, "acompanhar", "virada_perdida",
-                             "virada vista fora do WS; tamanho 0, copia os próximos aumentos")]
+            old_notional = abs(old * leg.ratio) * ctx.px
+            self._remove(key)
+            return [self._open(leader, coin, new_pos, source, ctx, freed_notional=old_notional)]
 
         if abs(new_pos) < abs(old):
             leg.leader_pos = new_pos
@@ -222,10 +217,8 @@ class Engine:
             # abertura não copiada: a perna segue com tamanho 0 e copia os próximos aumentos
             self._put(Leg(leader, coin, LegState.SEGUINDO, side, 0.0, new_pos, reason))
             return Decision(leader, coin, "acompanhar", reason,
-                            "tamanho 0; copia os próximos aumentos")
+                            "tamanho 0; entra na posição atual na próxima mudança do líder")
 
-        if source != Source.WS:
-            return zero("pre_existente" if source == Source.STARTUP else "perdida")
         skip = self._skip_reason(coin, side, ctx)
         if skip is not None:
             return zero(skip)
@@ -249,7 +242,8 @@ class Engine:
         detail = f"tamanho {size:g} de {desired:g}" + (f" (cortado: {cut})" if cut else "")
         if size * ctx.px < MIN_NOTIONAL:
             detail += f"; abaixo de US${MIN_NOTIONAL:g}, acumula"
-        return Decision(leader, coin, "seguir", "abertura", detail)
+        motivo = "abertura" if source == Source.WS else "entrada_posicao_atual"
+        return Decision(leader, coin, "seguir", motivo, detail)
 
     def shrink_to_actual(
         self, coin: str, actual: float, leader: str | None = None
@@ -308,7 +302,8 @@ class Engine:
         self._remove((leader, coin))
 
     def zerar_pernas(self, reason: str) -> None:
-        """Todas as pernas ficam com tamanho 0 (seguem e copiam só os próximos aumentos)."""
+        """Todas as pernas ficam com tamanho 0; voltam a entrar na posição atual do líder
+        na próxima mudança dele ou na próxima partida."""
         for leg in self._legs.values():
             leg.ratio = 0.0
             leg.reason = reason
