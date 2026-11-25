@@ -1,0 +1,164 @@
+# hlbot — copy trading de perpétuos na Hyperliquid
+
+Bot local (Windows/PowerShell) que acompanha de 1 a 10 traders "líderes" da
+mainnet da Hyperliquid e copia as posições de perpétuos deles para a sua conta,
+com tamanho proporcional ao capital e travas de risco.
+
+## O que o bot faz
+
+- Lê as posições dos líderes na **mainnet** (WebSocket `userFills` em tempo real
+  e conferência por REST a cada `reconcile_s` segundos).
+- Cada líder recebe uma **fatia** do seu capital (`fatia_pct`; a soma não pode
+  passar de 100%). Se o líder usa N% do patrimônio dele, você usa N% da fatia dele.
+- Só copia o que o líder abrir **depois** da partida. Moedas em que ele já estava
+  posicionado ficam **ignoradas até zerar**: o bot só volta a segui-lo naquela
+  moeda depois que ele zerar a posição.
+- Se um líder abre no lado oposto da posição líquida que a conta já tem na moeda
+  (por causa de outro líder), a operação é pulada e a moeda também fica
+  **ignorada até zerar** para esse líder.
+- **Nunca completa depois:** se um teto (de moeda ou de conta) cortou uma abertura
+  ou um aumento, a proporção daquela perna é reduzida de vez. O bot não compra a
+  diferença mais tarde. Do mesmo modo, uma abertura que ele perdeu (WebSocket caiu,
+  bot desligado) não é seguida atrasada; reduções e zeragens perdidas são sempre
+  aplicadas.
+- Ordens a mercado (IOC) com slippage máximo configurável. Diferenças abaixo de
+  US$10 não são enviadas (exceto o fechamento total, que sempre vai).
+- Só o dex principal de perpétuos: spot, HIP-3 e vaults são ignorados.
+
+## Os três modos
+
+O modo vem da variável `MODE` do `.env`. Se `MODE` estiver ausente ou vazia, o
+padrão é **`simulacao`**.
+
+| Modo | O que faz |
+|---|---|
+| `simulacao` | Não envia nenhuma ordem. Usa um livro fictício com o capital de `[capital] simulacao_usd`, preços reais da mainnet, slippage e taxa estimados. Não precisa de chave. |
+| `testnet` | Envia ordens reais na **testnet** (USDC fictício). Líderes continuam lidos na mainnet. |
+| `mainnet` | Envia ordens **reais**. Mostra o resumo e exige que você digite `CONFIRMO` na partida. |
+
+Suba de nível só quando o anterior estiver funcionando: `simulacao` → `testnet`
+→ `mainnet`. Cada modo usa seu próprio banco (`data/hlbot-<modo>.db`), então o
+estado de um não contamina o outro.
+
+Para **forçar a simulação** numa sessão do PowerShell, independentemente do
+`.env`:
+
+```powershell
+$env:MODE = "simulacao"
+```
+
+Isso funciona porque o `python-dotenv` não sobrescreve variáveis de ambiente que
+já existem. Para voltar ao valor do `.env`, feche o terminal ou rode
+`Remove-Item Env:MODE`.
+
+### Variáveis do `.env`
+
+Coloque o arquivo `.env` na raiz do projeto (ele é ignorado pelo git). Nomes:
+
+- `MODE` — `simulacao` (padrão), `testnet` ou `mainnet`.
+- `HL_NETWORK` — opcional, `testnet` ou `mainnet`. Se existir e divergir do
+  `MODE` (fora da simulação), o bot aborta.
+- `HL_ACCOUNT_ADDRESS` — endereço da conta que recebe as posições
+  (obrigatório em `testnet` e `mainnet`).
+- `HL_API_SECRET_KEY` — chave de uma **API wallet** (agente) que assina em nome
+  de `HL_ACCOUNT_ADDRESS` (obrigatória em `testnet` e `mainnet`).
+
+Na simulação nenhuma das duas últimas é necessária. Nunca cole a chave em
+`config.toml`, no chat ou em logs.
+
+## Instalação
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Para rodar os testes (opcional):
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+## Configuração (`config.toml`)
+
+Crie o arquivo a partir do exemplo (`config.toml` é ignorado pelo git):
+
+```powershell
+Copy-Item config.example.toml config.toml
+```
+
+Edite e troque o endereço de exemplo (`0x000...000`) pelos endereços reais dos
+líderes que você quer seguir. Chaves:
+
+- `[capital] simulacao_usd` — capital fictício, só no modo `simulacao`.
+- `[[lideres]]` — de 1 a 10 blocos, cada um com `nome`, `endereco` (0x + 40
+  hex) e `fatia_pct` (maior que 0 e até 100; soma de todos ≤ 100).
+- `[risco] teto_alavancagem_moeda` — alavancagem máxima por moeda. A alavancagem
+  usada é a do líder, limitada a este teto e ao máximo da moeda. Também limita o
+  tamanho: a exposição de uma perna fica ≤ teto × (fatia × patrimônio da conta).
+- `[risco] teto_alavancagem_conta` — exposição total ÷ patrimônio. Se uma entrada
+  estourar o teto, ela é reduzida para caber (ou pulada se ficar abaixo de US$10).
+- `[risco] stop_diario_pct` — se o patrimônio cair esse % em relação à referência
+  do dia (UTC), o bot fecha tudo e encerra.
+- `[risco] moedas_permitidas` (vazio = todas) e `moedas_bloqueadas`.
+- `[execucao] slippage_max_pct` — slippage máximo das ordens a mercado.
+- `[execucao] reconcile_s` — intervalo da conferência (padrão 10 s).
+- `[execucao] sim_slippage_pct` e `sim_taxa_pct` — slippage e taxa taker
+  estimados na simulação.
+
+## Como rodar
+
+Em primeiro plano, no PowerShell, na raiz do projeto:
+
+```powershell
+.\.venv\Scripts\python.exe -m hlbot
+```
+
+Na partida o bot carrega as pernas salvas, lê os líderes, confere a conta e só
+então começa a ouvir os eventos.
+
+### Ctrl+C
+
+Encerra o bot de forma limpa e **não fecha posições**. O log mostra
+"Encerrado sem fechar posições". As posições abertas continuam na conta; ao
+subir de novo, o bot retoma a partir do que está salvo no banco.
+
+### Códigos de saída
+
+- `0` — encerrado normalmente (Ctrl+C).
+- `1` — erro de configuração (mensagem "Erro de configuração: ..."), falha ao
+  preparar o bot ou ao consultar preços/conta na partida, ou `CONFIRMO` não
+  digitado no modo `mainnet`.
+- `2` — o stop diário já disparou hoje (UTC); a partida é recusada até o dia
+  seguinte.
+- `3` — o stop diário disparou nesta execução: o bot fechou as posições e
+  encerrou.
+
+### Stop diário
+
+A referência é o patrimônio do início do dia UTC (ou o da partida, se esta for depois). Ao disparar, o bot fecha todas as
+posições (reduce-only), marca todas as pernas como "ignorada até zerar", grava
+o dia no banco e encerra com código 3. No dia seguinte (UTC) ele volta a rodar,
+mas só copia aberturas novas.
+
+## Onde ficam os arquivos
+
+- Log: `logs\hlbot.log` (rotativo; também aparece no terminal). Segredos são
+  mascarados.
+- Banco SQLite: `data\hlbot-simulacao.db`, `data\hlbot-testnet.db` ou
+  `data\hlbot-mainnet.db`, conforme o modo. Tabelas: `pernas`, `eventos_lider`,
+  `decisoes`, `ordens`, `patrimonio` e `estado`.
+
+## Aviso sobre o faucet da testnet
+
+O faucet da testnet da Hyperliquid (1.000 USDC fictícios) **exige um depósito
+prévio na mainnet do mesmo endereço**. Sem esse depósito, a conta da testnet
+fica sem saldo e o modo `testnet` não tem com o que operar.
+
+## Avisos
+
+- Use uma conta **exclusiva** do bot: todo o saldo e todas as posições dela são
+  tratados como do bot, e posições sem perna correspondente são fechadas.
+- Em `mainnet` as ordens são reais e há risco de perda. O bot não é conselho de
+  investimento e não avalia líderes: os endereços são escolha sua.
