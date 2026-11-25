@@ -161,7 +161,8 @@ Nesse caso, confira o log e o site da Hyperliquid.
 
 Baixa o leaderboard público da Hyperliquid (mainnet) e escolhe os 10 melhores dos
 últimos 30 dias pelo filtro descrito no topo do `config.toml` (patrimônio, PnL de
-30d/7d/total, volume, giro, ROI e até 20 posições). Mostra quem **fica**, quem
+30d/7d/total, volume, giro, ROI e até 20 posições), ordenados pelo PnL de 30
+dias em dólares. Mostra quem **fica**, quem
 **entra** e quem **sai** e só grava depois que você digitar `ATUALIZAR`. Não usa o
 `.env` e funciona em qualquer modo.
 

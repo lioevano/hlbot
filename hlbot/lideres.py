@@ -8,7 +8,7 @@ Filtro mecânico, não é recomendação de investimento:
 - giro 30d (volume 30d / patrimônio) entre 3x e 150x (exclui parados e market makers);
 - ROI 30d entre 0 e 300% (ROI absurdo costuma ser distorção de depósito);
 - no máximo 20 posições abertas;
-- ordenado por PnL 30d / patrimônio (limitado a 100%) e depois por patrimônio.
+- ordenado por PnL 30d em dólares e depois por patrimônio.
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ CABECALHO = """\
 # recomendação de investimento.
 # Filtro: patrimônio US$100k–10M; PnL 30d > 0, 7d >= 0 e total > 0; volume 7d >= US$200k;
 # giro 30d entre 3x e 150x (exclui parados e market makers); ROI 30d plausível (< 300%);
-# até 20 posições; ordenado por PnL 30d / patrimônio e depois por patrimônio.
+# até 20 posições; ordenado por PnL 30d em dólares e depois por patrimônio.
 """
 
 
@@ -55,8 +55,8 @@ class Candidato:
     volume_7d: float
 
     @property
-    def score(self) -> float:
-        return min(self.pnl_30d / self.patrimonio, 1.0)
+    def retorno(self) -> float:
+        return self.pnl_30d / self.patrimonio
 
     @property
     def giro(self) -> float:
@@ -99,7 +99,7 @@ def ranquear(rows: Iterable[dict]) -> list[Candidato]:
         if not 0 < roi30 < ROI_30D_MAX:
             continue
         out.append(Candidato(endereco, pl, pnl30, vol30, vol7))
-    out.sort(key=lambda c: (c.score, c.patrimonio), reverse=True)
+    out.sort(key=lambda c: (c.pnl_30d, c.patrimonio), reverse=True)
     return out
 
 
@@ -219,7 +219,7 @@ def atualizar(config_path: Path = Path("config.toml"),
     for (nome, end), (c, k) in zip(lista, escolhidos):
         marca = "fica  " if end in atuais else "entra "
         print(f"  {marca}{nome:<10} {end}  patrimônio US$ {c.patrimonio:>12,.0f}  "
-              f"PnL 30d US$ {c.pnl_30d:>11,.0f} ({c.score * 100:.0f}%)  "
+              f"PnL 30d US$ {c.pnl_30d:>11,.0f} ({c.retorno * 100:.0f}%)  "
               f"giro {c.giro:.0f}x  posições {k}")
     saem = [(n, e) for e, n in atuais.items() if e not in enderecos]
     for nome, end in saem:

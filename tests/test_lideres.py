@@ -39,10 +39,10 @@ def test_ranquear_filtra_e_ordena():
         row(9, vol30=200_000_000),            # giro 200x: market maker
         row(10, roi30=5),                     # ROI absurdo
         {"ethAddress": "lixo"},               # linha quebrada
-        row(11, pl=2_000_000, pnl30=4_000_000, vol30=40_000_000, roi30=2),  # score 100%
-        row(12, pl=3_000_000, pnl30=6_000_000, vol30=60_000_000, roi30=2),  # 100%, maior
+        row(11, pl=9_000_000, pnl30=300_000, vol30=90_000_000),  # 3%, mas mais US$
+        row(12, pl=500_000, pnl30=200_000, vol30=10_000_000),    # empata em US$: menor
     ]
-    assert [c.endereco for c in ranquear(rows)] == [addr(12), addr(11), addr(2), addr(1)]
+    assert [c.endereco for c in ranquear(rows)] == [addr(11), addr(2), addr(12), addr(1)]
 
 
 def test_escolher_pula_muitas_posicoes_e_falhas():
