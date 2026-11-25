@@ -27,14 +27,20 @@ def _spot_usdc(spot_state: dict | None) -> float:
 
 def account_equity(perp_state: dict, spot_state: dict | None,
                    abstraction: str | None) -> float:
-    """Patrimônio: valor da conta de perps + USDC spot quando a conta é unificada.
+    """Patrimônio da conta.
 
-    Em contas unificadas/portfolio margin o USDC spot é a garantia dos perps.
+    Conta comum: accountValue dos perps. Conta unificada/portfolio margin: o USDC spot
+    é a garantia dos perps e já inclui a margem em uso, e o accountValue dos perps é
+    margem + PnL aberto; então patrimônio = USDC spot + (accountValue − margem usada).
+    Somar os dois inteiros contava a margem duas vezes (stop falso na mainnet em
+    2026-11-25).
     """
-    perps = float(perp_state["marginSummary"]["accountValue"])
+    ms = perp_state["marginSummary"]
+    perps = float(ms["accountValue"])
     if not _unificada(abstraction):
         return perps
-    return perps + _spot_usdc(spot_state)
+    margem = float(ms.get("totalMarginUsed", 0.0))
+    return _spot_usdc(spot_state) + perps - margem
 
 
 class AbstractionUnavailable(Exception):
@@ -86,9 +92,11 @@ class EquityReader:
         spot = self._info.spot_user_state(address) if _unificada(abstraction) else None
         valor = account_equity(perp_state, spot, abstraction)
         if log.isEnabledFor(logging.DEBUG):
-            log.debug("Patrimônio de %s: perps %s + USDC spot %s (abstração %s) = %s",
-                      address, perp_state["marginSummary"]["accountValue"],
-                      _spot_usdc(spot) if spot is not None else "-", abstraction, valor)
+            ms = perp_state["marginSummary"]
+            log.debug("Patrimônio de %s: USDC spot %s + perps %s - margem %s "
+                      "(abstração %s) = %s", address,
+                      _spot_usdc(spot) if spot is not None else "-", ms["accountValue"],
+                      ms.get("totalMarginUsed", "-"), abstraction, valor)
         return valor
 
 

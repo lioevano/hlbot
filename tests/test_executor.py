@@ -267,8 +267,11 @@ def test_live_clientes_com_timeout(escrever_config, monkeypatch):
 ADDR = "0x" + "b" * 40
 
 
-def _perp(value, positions=()):
-    return {"marginSummary": {"accountValue": value},
+def _perp(value, positions=(), margin=None):
+    ms = {"accountValue": value}
+    if margin is not None:
+        ms["totalMarginUsed"] = margin
+    return {"marginSummary": ms,
             "assetPositions": [{"position": {"coin": c, "szi": z}} for c, z in positions]}
 
 
@@ -284,10 +287,20 @@ def test_account_equity_unificada():
     assert account_equity(_perp("0.0"), _spot("999.0"), "unifiedAccount") == 999.0
 
 
-def test_account_equity_unificada_com_posicoes():
+def test_account_equity_unificada_nao_conta_margem_em_dobro():
+    # caso real da mainnet (2026-11-25): short de 0,2 HYPE com margem 2.3658; o USDC
+    # spot (20.0149) já inclui essa margem, e o accountValue dos perps é margem + PnL
+    # aberto. Somar os dois contava a margem duas vezes e disparou um stop falso.
     from hlbot.market import account_equity
-    assert account_equity(_perp("50.0"), _spot("949.0"), "unifiedAccount") == 999.0
-    assert account_equity(_perp("50.0"), _spot("949.0"), "PortfolioMargin") == 999.0
+    for abstracao in ("unifiedAccount", "PortfolioMargin"):
+        assert account_equity(_perp("2.3658", margin="2.3658"), _spot("20.0149"),
+                              abstracao) == pytest.approx(20.0149)
+        # PnL aberto de +0,5 entra uma vez
+        assert account_equity(_perp("2.8658", margin="2.3658"), _spot("20.0149"),
+                              abstracao) == pytest.approx(20.5149)
+    # posição fechada: o valor não muda de degrau
+    assert account_equity(_perp("0.0", margin="0.0"), _spot("20.0149"),
+                          "unifiedAccount") == pytest.approx(20.0149)
 
 
 def test_account_equity_nao_unificada_ignora_spot():
