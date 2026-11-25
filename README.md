@@ -153,6 +153,29 @@ Saída `0` quando a conta zerou (ou já estava zerada). Saída `1` se você não
 digitou `FECHAR`, se a conta não pôde ser lida ou se sobrou posição aberta.
 Nesse caso, confira o log e o site da Hyperliquid.
 
+### Atualizar os líderes (`lideres`)
+
+```powershell
+.\.venv\Scripts\python.exe -m hlbot lideres
+```
+
+Baixa o leaderboard público da Hyperliquid (mainnet) e escolhe os 10 melhores dos
+últimos 30 dias pelo filtro descrito no topo do `config.toml` (patrimônio, PnL de
+30d/7d/total, volume, giro, ROI e até 20 posições). Mostra quem **fica**, quem
+**entra** e quem **sai** e só grava depois que você digitar `ATUALIZAR`. Não usa o
+`.env` e funciona em qualquer modo.
+
+- O `config.toml` anterior fica salvo em `config.toml.bak`. Só os blocos
+  `[[lideres]]` e o comentário acima deles mudam; o resto do arquivo fica igual.
+- Cada líder recebe a mesma fatia (10% com 10 líderes).
+- Quem continua mantém o nome. Quem entra recebe um nome tirado do endereço
+  (8 primeiros dígitos), para nunca herdar a perna de outro líder.
+- Reinicie o bot depois. Na partida, as pernas de quem saiu são apagadas e as
+  posições copiadas dele são fechadas (posição sem perna), e o bot entra nas
+  posições atuais dos líderes novos.
+- É um filtro mecânico, não recomendação de investimento. Confira os endereços
+  antes de usar com dinheiro real.
+
 ### Códigos de saída
 
 - `0` — encerrado normalmente (Ctrl+C).

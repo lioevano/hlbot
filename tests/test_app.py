@@ -819,3 +819,10 @@ def test_sem_metadados_avisa_uma_vez_por_moeda(tmp_path, caplog):
             bot.sync_coin("ETH")
     avisos = [r for r in caplog.records if "Sem metadados para ETH" in r.getMessage()]
     assert [r.levelno for r in avisos] == [logging.WARNING, logging.DEBUG, logging.DEBUG]
+
+
+def test_main_lideres_chama_comando(monkeypatch):
+    import hlbot.lideres
+    chamado = []
+    monkeypatch.setattr(hlbot.lideres, "atualizar", lambda: chamado.append(1) or 0)
+    assert app.main(["lideres"]) == 0 and chamado == [1]

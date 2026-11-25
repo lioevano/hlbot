@@ -575,9 +575,12 @@ class Bot:
 
 def main(argv: list[str] | tuple[str, ...] = ()) -> int:
     argv = list(argv)
-    if argv not in ([], ["fechar"]):
-        print("Uso: python -m hlbot [fechar]")
+    if argv not in ([], ["fechar"], ["lideres"]):
+        print("Uso: python -m hlbot [fechar | lideres]")
         return 1
+    if argv == ["lideres"]:
+        from hlbot.lideres import atualizar
+        return atualizar()
     try:
         settings = load_settings()
     except ConfigError as e:
