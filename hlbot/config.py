@@ -49,6 +49,8 @@ class ExecConfig:
     reconcile_s: float
     sim_slippage_pct: float
     sim_taxa_pct: float
+    # aumento entre este valor e US$10 sobe para US$10 (0 = desligado)
+    arredondar_min_usd: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -208,6 +210,9 @@ def load_settings(
             sim_slippage_pct=num(execucao, "sim_slippage_pct", "execucao", 0, 10,
                                  min_incluso=True),
             sim_taxa_pct=num(execucao, "sim_taxa_pct", "execucao", 0, 1, min_incluso=True),
+            arredondar_min_usd=(num(execucao, "arredondar_min_usd", "execucao", 0, 10,
+                                    min_incluso=True, max_incluso=False)
+                                if "arredondar_min_usd" in execucao else 0.0),
         ),
         capital_simulacao_usd=num(capital, "simulacao_usd", "capital", 0, None),
         db_path=Path("data") / f"hlbot-{mode}.db",

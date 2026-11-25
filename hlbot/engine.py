@@ -1,7 +1,9 @@
 """Engine: pernas (líder, moeda), alvos da conta e plano de ordem. Lógica pura, sem I/O."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
+from decimal import ROUND_UP, Decimal
 from typing import Sequence
 
 from hlbot.config import Leader, RiskConfig
@@ -310,10 +312,22 @@ class Engine:
             self._touch(leg)
 
 
+def _ceil(x: float, sz_decimals: int) -> float:
+    q = Decimal(1).scaleb(-sz_decimals)
+    return float(Decimal(repr(round(x, 9))).quantize(q, rounding=ROUND_UP))
+
+
 def plan_order(
-    coin: str, target: float, actual: float, px: float, sz_decimals: int
+    coin: str, target: float, actual: float, px: float, sz_decimals: int,
+    arredondar_min: float = 0.0, max_notional: float = math.inf, slip: float = 0.0,
 ) -> OrderIntent | None:
-    """Ordem para levar a posição real (`actual`) ao `target`."""
+    """Ordem para levar a posição real (`actual`) ao `target`.
+
+    arredondar_min > 0: um aumento entre arredondar_min e US$10 sobe para o mínimo de
+    US$10 (no preço-limite com `slip`), se a posição final couber em `max_notional`
+    (tetos de moeda e conta). Só o colchão de slippage e um passo de tamanho podem
+    passar do teto. Reduções nunca arredondam; a sobra fica até o líder mudar.
+    """
     delta = _trunc(target - actual, sz_decimals)
     if delta == 0:
         return None
@@ -328,7 +342,15 @@ def plan_order(
         close_sz = _trunc(abs(actual), sz_decimals)
         if close_sz > 0:
             return OrderIntent(coin, actual < 0, close_sz, True, False)
-    if abs(delta) * px < MIN_NOTIONAL:
-        return None
     increase = abs(target) > abs(actual)
+    if abs(delta) * px < MIN_NOTIONAL:
+        if not (increase and arredondar_min > 0 and px > 0
+                and abs(delta) * px >= arredondar_min):
+            return None
+        sz = _ceil(MIN_NOTIONAL / (px * (1 - slip)), sz_decimals)
+        passo = 10.0 ** -sz_decimals
+        final = abs(actual) + sz
+        if final * px > max_notional / (1 - slip) + passo * px + EPS:
+            return None
+        return OrderIntent(coin, delta > 0, sz, False, True)
     return OrderIntent(coin, delta > 0, abs(delta), not increase, increase)

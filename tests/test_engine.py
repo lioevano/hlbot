@@ -446,6 +446,46 @@ def test_plan_order_outros():
     assert plan_order("BTC", 0.5009, 0, 100, 3) == OrderIntent("BTC", True, 0.5, False, True)
 
 
+# ---------- arredondar para o mínimo de US$10 ----------
+
+ARR = dict(arredondar_min=5.0, max_notional=1000.0, slip=0.01)
+
+
+def test_arredonda_aumento_entre_limite_e_minimo():
+    # alvo US$6: sobe para US$10 no preço-limite da venda (10 / 99 = 0.10101 → 0.102)
+    assert plan_order("BTC", 0.06, 0, 100, 3, **ARR) == OrderIntent("BTC", True, 0.102, False, True)
+    assert plan_order("BTC", -0.06, 0, 100, 3, **ARR) == OrderIntent("BTC", False, 0.102, False, True)
+    # aumento sobre posição existente: o acréscimo (US$6) é que arredonda
+    assert plan_order("BTC", 0.16, 0.1, 100, 3, **ARR) == OrderIntent("BTC", True, 0.102, False, True)
+
+
+def test_nao_arredonda_abaixo_do_limite_nem_desligado():
+    assert plan_order("BTC", 0.049, 0, 100, 3, **ARR) is None  # US$4,90 < US$5
+    assert plan_order("BTC", 0.06, 0, 100, 3) is None  # padrão: desligado
+    assert plan_order("BTC", 0.06, 0, 100, 3, arredondar_min=0.0, max_notional=1000.0,
+                      slip=0.01) is None
+
+
+def test_arredondamento_respeita_teto():
+    # teto de US$10 (fatia de US$2 a 5x): passa só pelo colchão de slippage e passo
+    assert plan_order("BTC", 0.06, 0, 100, 3, arredondar_min=5.0, max_notional=10.0,
+                      slip=0.01) == OrderIntent("BTC", True, 0.102, False, True)
+    assert plan_order("BTC", 0.06, 0, 100, 3, arredondar_min=5.0, max_notional=9.0,
+                      slip=0.01) is None
+    # teto conta a posição que já existe
+    assert plan_order("BTC", 0.16, 0.1, 100, 3, arredondar_min=5.0, max_notional=15.0,
+                      slip=0.01) is None
+
+
+def test_reducao_nunca_arredonda_e_sobra_fica_estavel():
+    assert plan_order("BTC", 0.04, 0.1, 100, 3, **ARR) is None  # redução de US$6
+    # depois de arredondar (0.102 contra alvo 0.06), nada se mexe até mudar de verdade
+    assert plan_order("BTC", 0.06, 0.102, 100, 3, **ARR) is None
+    assert plan_order("BTC", 0.07, 0.102, 100, 3, **ARR) is None
+    # líder zerou: fecha tudo
+    assert plan_order("BTC", 0, 0.102, 100, 3, **ARR) == OrderIntent("BTC", False, 0.102, True, False)
+
+
 # ---------- regressões da revisão ----------
 
 X1 = CoinInfo("X", 1, 10, False)  # sz_decimals grosso

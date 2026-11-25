@@ -139,6 +139,18 @@ def test_limites_validos_aceitos(escrever_config, antigo, novo):
     load_settings(_trocar(escrever_config(), antigo, novo), env={})
 
 
+def test_arredondar_min_usd(escrever_config):
+    assert load_settings(escrever_config(), env={}).execucao.arredondar_min_usd == 0
+    cfg = escrever_config(extra="")
+    cfg = _trocar(cfg, "sim_taxa_pct = 0.045\n", "sim_taxa_pct = 0.045\narredondar_min_usd = 5\n")
+    assert load_settings(cfg, env={}).execucao.arredondar_min_usd == 5
+    for ruim in ("10", "-1"):
+        cfg = _trocar(escrever_config(), "sim_taxa_pct = 0.045\n",
+                      f"sim_taxa_pct = 0.045\narredondar_min_usd = {ruim}\n")
+        with pytest.raises(ConfigError):
+            load_settings(cfg, env={})
+
+
 def test_reconcile_s_ausente_usa_padrao(escrever_config):
     cfg = _trocar(escrever_config(), "reconcile_s = 10\n", "")
     assert load_settings(cfg, env={}).execucao.reconcile_s == 10

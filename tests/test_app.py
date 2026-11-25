@@ -112,14 +112,14 @@ class FakeQueue:
         raise queue.Empty
 
 
-def settings(tmp_path, mode="simulacao", lideres=None):
+def settings(tmp_path, mode="simulacao", lideres=None, arredondar=0.0):
     return Settings(
         mode=mode,
         account_address=None,
         secret_key=None,
         lideres=lideres or (Leader("A", ADDR_A, 50.0),),
         risco=RiskConfig(5.0, 3.0, 5.0, frozenset(), frozenset()),
-        execucao=ExecConfig(1.0, 10.0, 0.05, 0.045),
+        execucao=ExecConfig(1.0, 10.0, 0.05, 0.045, arredondar),
         capital_simulacao_usd=1000.0,
         db_path=tmp_path / "t.db",
         log_dir=tmp_path / "logs",
@@ -127,8 +127,9 @@ def settings(tmp_path, mode="simulacao", lideres=None):
 
 
 def make_bot(tmp_path, executor=None, leaders=None, market=None, mode="simulacao",
-             lideres=None, store=None, input_fn=input, events=None, sleeps=None):
-    s = settings(tmp_path, mode, lideres)
+             lideres=None, store=None, input_fn=input, events=None, sleeps=None,
+             arredondar=0.0):
+    s = settings(tmp_path, mode, lideres, arredondar)
     store = store or Store(s.db_path)
     market = market or FakeMarket()
     if executor is None:
@@ -163,6 +164,51 @@ def test_startup_entra_na_posicao_atual(tmp_path):
     assert ex.account().positions == {"BTC": pytest.approx(0.5)}
     leg = store.load_legs()[("A", "BTC")]
     assert leg.reason is None and leg.ratio == pytest.approx(0.05)
+
+
+def _lider_btc(pos):
+    return FakeLeaders({ADDR_A: LeaderState(10000.0, {"BTC": pos}, {})})
+
+
+def test_arredonda_entrada_pequena_para_o_minimo(tmp_path):
+    leaders = _lider_btc(1.2)  # 1.2 × 0.05 = 0.06 BTC = US$6
+    ex = FakeExecutor()
+    bot, _, _, _, _ = make_bot(tmp_path, executor=ex, leaders=leaders, arredondar=5.0)
+    bot.startup()
+    assert ex.positions == {"BTC": pytest.approx(0.10102)}  # US$10 / 0,99 no limite
+    enviadas = len(ex.sent)
+    bot.reconcile()  # sobra acima do alvo: nada se mexe
+    leaders.states[ADDR_A] = LeaderState(10000.0, {"BTC": 1.4}, {})
+    bot.handle(ws("BTC", 1.4))  # alvo 0.07 ainda abaixo do que já tem
+    assert len(ex.sent) == enviadas
+    leaders.states[ADDR_A] = LeaderState(10000.0, {}, {})
+    bot.handle(ws("BTC", 0.0))
+    assert ex.positions == {}
+
+
+def test_sem_arredondamento_por_padrao_acumula(tmp_path):
+    ex = FakeExecutor()
+    bot, _, _, _, _ = make_bot(tmp_path, executor=ex, leaders=_lider_btc(1.2))
+    bot.startup()
+    assert ex.positions == {} and ex.sent == []
+
+
+def test_arredondamento_respeita_teto_da_moeda(tmp_path):
+    # US$18 com fatia de 10%: teto de BTC = 5 × 10% × 18 = US$9 < US$10
+    ex = FakeExecutor(equity=18.0)
+    bot, _, _, _, _ = make_bot(tmp_path, executor=ex, leaders=_lider_btc(333.0),
+                               lideres=(Leader("A", ADDR_A, 10.0),), arredondar=5.0)
+    bot.startup()  # alvo 333 × 0.00018 = 0.06 BTC = US$6
+    assert ex.positions == {} and ex.sent == []
+
+
+def test_arredondamento_respeita_espaco_da_conta(tmp_path):
+    # conta de US$1000 a 3x = US$3000; ETH já ocupa US$2997,50
+    ex = FakeExecutor(positions={"ETH": 59.95})
+    leaders = FakeLeaders({ADDR_A: LeaderState(10000.0, {"BTC": 1.2, "ETH": 1199.0}, {})})
+    bot, _, _, _, _ = make_bot(tmp_path, executor=ex, leaders=leaders, arredondar=5.0)
+    bot.startup()
+    assert "BTC" not in ex.positions
 
 
 def test_stop_diario_fecha_e_marca(tmp_path):

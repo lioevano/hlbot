@@ -18,3 +18,4 @@ slippage_max_pct = 1.0
 reconcile_s = 10
 sim_slippage_pct = 0.05
 sim_taxa_pct = 0.045
+arredondar_min_usd = 0         # >0: aumento entre este valor e US$10 vira US$10

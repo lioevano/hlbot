@@ -115,6 +115,16 @@ líderes que você quer seguir. Chaves:
 - `[execucao] reconcile_s` — intervalo da conferência (padrão 10 s).
 - `[execucao] sim_slippage_pct` e `sim_taxa_pct` — slippage e taxa taker
   estimados na simulação.
+- `[execucao] arredondar_min_usd` — opcional, de 0 a menos de 10 (padrão 0 =
+  desligado). Feito para contas pequenas, em que quase toda cópia fica abaixo do
+  mínimo de US$10 da Hyperliquid. Um aumento numa moeda (somando todos os
+  líderes) entre esse valor e US$10 vira uma ordem de US$10 no preço-limite.
+  - Copia mais que o proporcional: até o dobro naquela moeda (com 5, uma cópia
+    de US$5 vira US$10).
+  - Respeita os tetos de moeda e de conta. Só o colchão do slippage máximo e um
+    passo de tamanho da moeda podem passar do teto da moeda.
+  - Reduções nunca arredondam. A sobra fica aberta até o líder reduzir o
+    bastante para uma ordem de US$10, ou zerar.
 
 ## Como rodar
 

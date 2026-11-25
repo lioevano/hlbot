@@ -307,6 +307,27 @@ class Bot:
         else:
             log.warning("Não foi possível ajustar a alavancagem de %s", coin)
 
+    def _teto_arredondar(self, coin: str, account: AccountState) -> float:
+        """Maior notional que a moeda pode ter depois de um arredondamento: teto da
+        moeda (soma das fatias dos líderes copiados nela) e espaço da conta (posições
+        reais das outras moedas)."""
+        eq = account.equity
+        if not (eq > 0 and math.isfinite(eq)):
+            return 0.0
+        r = self.settings.risco
+        fatias = sum(self._leaders[l.leader].fatia_pct for l in self.engine.legs_for(coin)
+                     if l.state == LegState.SEGUINDO and l.ratio > 0 and l.leader in self._leaders)
+        teto_moeda = r.teto_alavancagem_moeda * fatias / 100 * eq
+        outras = 0.0
+        for c, pos in account.positions.items():
+            if c == coin:
+                continue
+            px = self.market.mid(c)
+            if px is None:
+                return 0.0  # sem preço não dá para medir o espaço: não arredonda
+            outras += abs(pos * px)
+        return max(0.0, min(teto_moeda, r.teto_alavancagem_conta * eq - outras))
+
     def sync_coin(self, coin: str, account: AccountState | None = None,
                   allow_increase: bool = True, leader: str | None = None) -> None:
         """Leva a posição real ao alvo. Aumentos só no caminho do evento (allow_increase).
@@ -331,7 +352,15 @@ class Bot:
                     return
             actual = account.positions.get(coin, 0.0)
             target = self.engine.target(coin)
-            intent = plan_order(coin, target, actual, mid, info.sz_decimals)
+            ex = self.settings.execucao
+            intent = plan_order(coin, target, actual, mid, info.sz_decimals,
+                                arredondar_min=ex.arredondar_min_usd,
+                                max_notional=self._teto_arredondar(coin, account),
+                                slip=ex.slippage_max_pct / 100)
+            if (intent is not None and intent.increase
+                    and intent.sz > abs(target - actual) + 1e-12):
+                log.info("%s: aumento de US$%.2f arredondado para o mínimo (%g, US$%.2f)",
+                         coin, abs(target - actual) * mid, intent.sz, intent.sz * mid)
             if intent is None:
                 if target == 0 and actual == 0:
                     self._lev_set.pop(coin, None)
