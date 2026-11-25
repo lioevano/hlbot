@@ -28,32 +28,30 @@ def row(i, pl=1_000_000, pnl30=100_000, pnl7=1_000, total=500_000, vol30=20_000_
 
 def test_ranquear_filtra_e_ordena():
     rows = [
-        row(1, pnl30=50_000),                 # 5%
-        row(2, pnl30=200_000),                # 20%
-        row(3, pl=50_000),                    # patrimônio pequeno
-        row(4, pnl30=-1),                     # PnL 30d negativo
-        row(5, pnl7=-1),                      # semana negativa
-        row(6, total=-1),                     # total negativo
-        row(7, vol7=100_000),                 # volume 7d baixo
-        row(8, vol30=1_000_000),              # giro 1x: parado
-        row(9, vol30=200_000_000),            # giro 200x: market maker
-        row(10, roi30=5),                     # ROI absurdo
+        row(1, pnl30=50_000),
+        row(2, pnl30=200_000),
+        row(3, pl=50_000),                    # não passa de US$50 mil
+        row(4, pnl30=0),                      # PnL 30d não positivo
+        row(5, pnl7=0),                       # PnL 7d não positivo
         {"ethAddress": "lixo"},               # linha quebrada
-        row(11, pl=9_000_000, pnl30=300_000, vol30=90_000_000),  # 3%, mas mais US$
-        row(12, pl=500_000, pnl30=200_000, vol30=10_000_000),    # empata em US$: menor
+        row(6, pl=60_000, pnl30=10_000, total=-1, vol7=0, vol30=0, roi30=50),  # só os 3 contam
+        row(7, pl=200_000_000, pnl30=300_000, vol30=9e10),  # sem teto de patrimônio
+        row(8, pl=500_000, pnl30=200_000),    # empata em US$ com o 2: menor patrimônio
     ]
-    assert [c.endereco for c in ranquear(rows)] == [addr(11), addr(2), addr(12), addr(1)]
+    assert [c.endereco for c in ranquear(rows)] == [
+        addr(7), addr(2), addr(8), addr(1), addr(6)]
 
 
-def test_escolher_pula_muitas_posicoes_e_falhas():
+def test_escolher_exige_10_fills_e_pula_falhas():
     cands = [Candidato(addr(i), 1e6, 1e5, 1e7, 1e6) for i in range(1, 6)]
 
-    def num(end):
+    def fills(end):
         if end == addr(2):
             raise RuntimeError("rede")
-        return 30 if end == addr(3) else 4
+        return 9 if end == addr(3) else 10
 
-    assert [c.endereco for c, _ in escolher(cands, num, n=2)] == [addr(1), addr(4)]
+    assert [(c.endereco, k) for c, k in escolher(cands, fills, n=2)] == [
+        (addr(1), 10), (addr(4), 10)]
 
 
 def test_nomes_mantem_quem_fica_e_nao_reusa_nome():
@@ -121,7 +119,7 @@ def test_atualizar_com_confirmacao_grava_e_faz_backup(tmp_path, capsys):
     p = write_config(tmp_path)
     original = p.read_text(encoding="utf-8")
     rows = [row(i, pnl30=100_000 + i) for i in range(2, 14)]  # 12 candidatos
-    rc = atualizar(p, baixar=lambda: rows, num_posicoes=lambda e: 3,
+    rc = atualizar(p, baixar=lambda: rows, fills_7d=lambda e: 30,
                    input_fn=lambda _: "ATUALIZAR", hoje=lambda: date(2026, 11, 25))
     assert rc == 0
     s = load_settings(p, ENV)
@@ -137,7 +135,7 @@ def test_atualizar_com_confirmacao_grava_e_faz_backup(tmp_path, capsys):
 def test_atualizar_mantem_nome_de_quem_fica(tmp_path):
     p = write_config(tmp_path)
     rows = [row(1, pnl30=900_000), row(5)]
-    atualizar(p, baixar=lambda: rows, num_posicoes=lambda e: 1,
+    atualizar(p, baixar=lambda: rows, fills_7d=lambda e: 30,
               input_fn=lambda _: "ATUALIZAR")
     s = load_settings(p, ENV)
     assert [l.nome for l in s.lideres] == ["l01", addr(5)[2:10]]
@@ -147,7 +145,7 @@ def test_atualizar_mantem_nome_de_quem_fica(tmp_path):
 def test_atualizar_sem_confirmacao_nao_altera(tmp_path, capsys):
     p = write_config(tmp_path)
     original = p.read_text(encoding="utf-8")
-    rc = atualizar(p, baixar=lambda: [row(5)], num_posicoes=lambda e: 1,
+    rc = atualizar(p, baixar=lambda: [row(5)], fills_7d=lambda e: 30,
                    input_fn=lambda _: "nao")
     assert rc == 1
     assert p.read_text(encoding="utf-8") == original
@@ -160,7 +158,7 @@ def test_atualizar_sem_candidatos_ou_sem_rede_nao_altera(tmp_path, baixar):
     p = write_config(tmp_path)
     original = p.read_text(encoding="utf-8")
     perguntou = []
-    rc = atualizar(p, baixar=baixar, num_posicoes=lambda e: 1,
+    rc = atualizar(p, baixar=baixar, fills_7d=lambda e: 30,
                    input_fn=lambda q: perguntou.append(q) or "ATUALIZAR")
     assert rc == 1 and not perguntou
     assert p.read_text(encoding="utf-8") == original

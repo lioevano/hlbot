@@ -2,12 +2,9 @@
 no leaderboard público da Hyperliquid (mainnet) e reescreve os [[lideres]] do config.toml.
 
 Filtro mecânico, não é recomendação de investimento:
-- patrimônio entre US$100k e US$10M;
-- PnL 30d > 0, PnL 7d >= 0 e PnL total > 0;
-- volume 7d >= US$200k;
-- giro 30d (volume 30d / patrimônio) entre 3x e 150x (exclui parados e market makers);
-- ROI 30d entre 0 e 300% (ROI absurdo costuma ser distorção de depósito);
-- no máximo 20 posições abertas;
+- patrimônio acima de US$50 mil;
+- PnL positivo em 7 e em 30 dias;
+- pelo menos 10 fills nos últimos 7 dias;
 - ordenado por PnL 30d em dólares e depois por patrimônio.
 """
 from __future__ import annotations
@@ -28,21 +25,16 @@ from hlbot.config import HTTP_TIMEOUT_S, MAX_LIDERES
 log = logging.getLogger("hlbot.lideres")
 
 LEADERBOARD_URL = "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard"
-PATRIMONIO_MIN = 100_000
-PATRIMONIO_MAX = 10_000_000
-VOLUME_7D_MIN = 200_000
-GIRO_MIN, GIRO_MAX = 3, 150
-ROI_30D_MAX = 3.0
-MAX_POSICOES = 20
-MAX_CONSULTAS = 120  # candidatos consultados no máximo para contar posições
+PATRIMONIO_MIN = 50_000
+FILLS_7D_MIN = 10
+MAX_CONSULTAS = 120  # candidatos consultados no máximo para contar fills
 
 CABECALHO = """\
 # {n} líderes (máximo permitido pelo limite de WebSocket da API), escolhidos em {dia}
 # por filtro mecânico do leaderboard público (`python -m hlbot lideres`) — NÃO é
 # recomendação de investimento.
-# Filtro: patrimônio US$100k–10M; PnL 30d > 0, 7d >= 0 e total > 0; volume 7d >= US$200k;
-# giro 30d entre 3x e 150x (exclui parados e market makers); ROI 30d plausível (< 300%);
-# até 20 posições; ordenado por PnL 30d em dólares e depois por patrimônio.
+# Filtro: patrimônio > US$50 mil; PnL 7d > 0 e 30d > 0; pelo menos 10 fills em 7 dias;
+# ordenado por PnL 30d em dólares e depois por patrimônio.
 """
 
 
@@ -57,10 +49,6 @@ class Candidato:
     @property
     def retorno(self) -> float:
         return self.pnl_30d / self.patrimonio
-
-    @property
-    def giro(self) -> float:
-        return self.volume_30d / self.patrimonio
 
 
 def baixar_leaderboard(timeout: float = 60) -> list[dict]:
@@ -83,37 +71,31 @@ def ranquear(rows: Iterable[dict]) -> list[Candidato]:
         try:
             pl = float(r["accountValue"])
             vol7, pnl7, _ = _janela(r, "week")
-            vol30, pnl30, roi30 = _janela(r, "month")
-            _, pnl_total, _ = _janela(r, "allTime")
+            vol30, pnl30, _ = _janela(r, "month")
             endereco = str(r["ethAddress"]).lower()
         except (KeyError, TypeError, ValueError):
             continue
         if not re.fullmatch(r"0x[0-9a-f]{40}", endereco):
             continue
-        if not PATRIMONIO_MIN <= pl <= PATRIMONIO_MAX:
-            continue
-        if pnl30 <= 0 or pnl7 < 0 or pnl_total <= 0 or vol7 < VOLUME_7D_MIN:
-            continue
-        if not GIRO_MIN <= vol30 / pl <= GIRO_MAX:
-            continue
-        if not 0 < roi30 < ROI_30D_MAX:
+        if pl <= PATRIMONIO_MIN or pnl7 <= 0 or pnl30 <= 0:
             continue
         out.append(Candidato(endereco, pl, pnl30, vol30, vol7))
     out.sort(key=lambda c: (c.pnl_30d, c.patrimonio), reverse=True)
     return out
 
 
-def escolher(cands: list[Candidato], num_posicoes: Callable[[str], int],
+def escolher(cands: list[Candidato], fills_7d: Callable[[str], int],
              n: int = MAX_LIDERES) -> list[tuple[Candidato, int]]:
-    """Os n primeiros com até MAX_POSICOES posições (falha na consulta: pula)."""
+    """Os n primeiros com pelo menos FILLS_7D_MIN fills em 7 dias (falha na consulta:
+    pula). Devolve cada candidato com a contagem de fills."""
     out = []
     for c in cands[:MAX_CONSULTAS]:
         try:
-            k = num_posicoes(c.endereco)
+            k = fills_7d(c.endereco)
         except Exception:  # noqa: BLE001 - rede/API: pula o candidato
             log.warning("Falha ao consultar %s; pulando", c.endereco)
             continue
-        if k <= MAX_POSICOES:
+        if k >= FILLS_7D_MIN:
             out.append((c, k))
             if len(out) == n:
                 break
@@ -177,17 +159,20 @@ def reescrever(texto: str, lideres: list[tuple[str, str]], fatia: float, dia: da
     return "".join(linhas[:inicio]) + novo + "".join(linhas[fim:])
 
 
-def _num_posicoes_mainnet() -> Callable[[str], int]:
+def _fills_7d_mainnet() -> Callable[[str], int]:
+    import time
+
     from hyperliquid.info import Info
     from hyperliquid.utils.constants import MAINNET_API_URL
 
     info = Info(MAINNET_API_URL, skip_ws=True, timeout=HTTP_TIMEOUT_S)
-    return lambda end: len(info.user_state(end).get("assetPositions", []))
+    inicio = int((time.time() - 7 * 86400) * 1000)
+    return lambda end: len(info.user_fills_by_time(end, inicio))
 
 
 def atualizar(config_path: Path = Path("config.toml"),
               baixar: Callable[[], list[dict]] = baixar_leaderboard,
-              num_posicoes: Callable[[str], int] | None = None,
+              fills_7d: Callable[[str], int] | None = None,
               input_fn: Callable[[str], str] = input,
               hoje: Callable[[], date] = date.today) -> int:
     """Mostra a lista nova, pede ATUALIZAR e grava (com cópia em config.toml.bak)."""
@@ -204,7 +189,7 @@ def atualizar(config_path: Path = Path("config.toml"),
     print("Baixando o leaderboard da Hyperliquid (mainnet)...")
     try:
         cands = ranquear(baixar())
-        escolhidos = escolher(cands, num_posicoes or _num_posicoes_mainnet())
+        escolhidos = escolher(cands, fills_7d or _fills_7d_mainnet())
     except Exception as e:  # noqa: BLE001 - rede/API
         print(f"Falha ao consultar o leaderboard: {e}")
         return 1
@@ -220,7 +205,7 @@ def atualizar(config_path: Path = Path("config.toml"),
         marca = "fica  " if end in atuais else "entra "
         print(f"  {marca}{nome:<10} {end}  patrimônio US$ {c.patrimonio:>12,.0f}  "
               f"PnL 30d US$ {c.pnl_30d:>11,.0f} ({c.retorno * 100:.0f}%)  "
-              f"giro {c.giro:.0f}x  posições {k}")
+              f"fills 7d {k:>5}")
     saem = [(n, e) for e, n in atuais.items() if e not in enderecos]
     for nome, end in saem:
         print(f"  sai   {nome:<10} {end}")

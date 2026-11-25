@@ -159,10 +159,10 @@ Nesse caso, confira o log e o site da Hyperliquid.
 .\.venv\Scripts\python.exe -m hlbot lideres
 ```
 
-Baixa o leaderboard público da Hyperliquid (mainnet) e escolhe os 10 melhores dos
-últimos 30 dias pelo filtro descrito no topo do `config.toml` (patrimônio, PnL de
-30d/7d/total, volume, giro, ROI e até 20 posições), ordenados pelo PnL de 30
-dias em dólares. Mostra quem **fica**, quem
+Baixa o leaderboard público da Hyperliquid (mainnet) e escolhe os 10 de maior PnL
+em dólares nos últimos 30 dias entre as contas com patrimônio acima de US$50 mil,
+PnL positivo em 7 e em 30 dias e pelo menos 10 fills nos últimos 7 dias (o filtro
+também fica escrito no topo do `config.toml`). Mostra quem **fica**, quem
 **entra** e quem **sai** e só grava depois que você digitar `ATUALIZAR`. Não usa o
 `.env` e funciona em qualquer modo.
 
