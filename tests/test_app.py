@@ -811,3 +811,14 @@ def test_apos_stop_novo_dia_nao_reabre_e_copia_aumentos(tmp_path):
     leaders.states[ADDR_A] = LeaderState(10000.0, {"BTC": 120.0}, {})
     bot2.handle(ws("BTC", 120.0))
     assert ex.positions == {"BTC": pytest.approx(20 * 0.5 * ex.equity / 10000)}
+
+
+def test_sem_metadados_avisa_uma_vez_por_moeda(tmp_path, caplog):
+    market = FakeMarket(infos={"BTC": CoinInfo("BTC", 5, 40, False)})
+    bot, _, _, _, _ = make_bot(tmp_path, executor=FakeExecutor(), market=market)
+    bot.startup()
+    with caplog.at_level(logging.DEBUG, logger="hlbot.app"):
+        for _ in range(3):
+            bot.sync_coin("ETH")
+    avisos = [r for r in caplog.records if "Sem metadados para ETH" in r.getMessage()]
+    assert [r.levelno for r in avisos] == [logging.WARNING, logging.DEBUG, logging.DEBUG]

@@ -57,6 +57,7 @@ class Bot:
         self._leaders: dict[str, Leader] = {l.nome: l for l in settings.lideres}
         self._leader_eq: dict[str, float] = {}
         self._lev_set: dict[str, tuple[int, bool]] = {}
+        self._sem_dados_avisado: set[tuple[str, str]] = set()
 
     # ---------- utilidades ----------
 
@@ -311,8 +312,12 @@ class Bot:
         info = self._coin_info(coin)
         mid = self.market.mid(coin)
         if info is None or mid is None:
-            log.warning("Sem %s para %s; sincronização adiada",
-                        "metadados" if info is None else "preço", coin)
+            falta = "metadados" if info is None else "preço"
+            # moeda que não existe na rede de execução (comum na testnet): avisa uma vez
+            nivel = logging.DEBUG if (falta, coin) in self._sem_dados_avisado else logging.WARNING
+            self._sem_dados_avisado.add((falta, coin))
+            log.log(nivel, "Sem %s para %s na rede %s; sincronização adiada (próximos "
+                    "avisos só no nível DEBUG)", falta, coin, self.settings.mode)
             return
         for _ in range(2):  # 2ª volta: reabertura depois de fechar lado oposto
             if account is None:
