@@ -44,3 +44,18 @@ def test_stop_reinicia_no_dia_seguinte():
 def test_update_antes_de_start_levanta():
     with pytest.raises(RuntimeError):
         DailyStop(5).update(1000, utc("2026-11-24T10:00:00"))
+
+
+def test_start_com_referencia_nao_positiva_levanta():
+    with pytest.raises(ValueError):
+        DailyStop(5).start(0, utc("2026-11-24T10:00:00"))
+    with pytest.raises(ValueError):
+        DailyStop(5).start(float("nan"), utc("2026-11-24T10:00:00"))
+
+
+def test_update_com_patrimonio_nao_finito_nao_dispara():
+    s = DailyStop(5)
+    s.start(1000, utc("2026-11-24T10:00:00"))
+    assert s.update(float("nan"), utc("2026-11-24T11:00:00")) is False
+    assert s.update(float("nan"), utc("2026-11-25T11:00:00")) is False
+    assert s.ref_equity == 1000 and s.day.isoformat() == "2026-11-24"

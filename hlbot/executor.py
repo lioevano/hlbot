@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Protocol
 
+from hlbot.market import EquityReader
 from hlbot.models import AccountState, CoinInfo, OrderIntent, OrderResult
 from hlbot.rounding import round_price
 from hlbot.store import Store
@@ -77,6 +78,7 @@ class LiveExecutor:
         self.info = info
         self.account_address = account_address
         self.slippage_max_pct = slippage_max_pct
+        self._equity = EquityReader(info)
 
     def account(self) -> AccountState:
         data = self.info.user_state(self.account_address)
@@ -86,7 +88,7 @@ class LiveExecutor:
             szi = float(p["szi"])
             if szi != 0:
                 positions[p["coin"]] = szi
-        return AccountState(float(data["marginSummary"]["accountValue"]), positions)
+        return AccountState(self._equity.equity(self.account_address, data), positions)
 
     def set_leverage(self, coin: str, leverage: int, is_cross: bool) -> bool:
         try:

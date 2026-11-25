@@ -1,6 +1,7 @@
 """Travas de risco: tetos de exposição e stop diário (dia em UTC)."""
 from __future__ import annotations
 
+import math
 from datetime import date, datetime, timezone
 
 from hlbot.config import RiskConfig
@@ -23,7 +24,9 @@ def _dia_utc(now: datetime) -> date:
 class DailyStop:
     """Stop diário: dispara quando o patrimônio cai ao limite da referência do dia.
 
-    `update` antes de `start` levanta RuntimeError.
+    `update` antes de `start` levanta RuntimeError; `start` com referência não
+    positiva/não finita levanta ValueError; `update` com patrimônio não finito
+    não dispara nem troca a referência.
     """
 
     def __init__(self, pct: float) -> None:
@@ -32,12 +35,16 @@ class DailyStop:
         self._ref: float | None = None
 
     def start(self, equity: float, now: datetime) -> None:
+        if not math.isfinite(equity) or equity <= 0:
+            raise ValueError(f"Referência do stop inválida: {equity!r}")
         self._day = _dia_utc(now)
         self._ref = equity
 
     def update(self, equity: float, now: datetime) -> bool:
         if self._day is None or self._ref is None:
             raise RuntimeError("DailyStop.update chamado antes de start.")
+        if not math.isfinite(equity):
+            return False
         hoje = _dia_utc(now)
         if hoje != self._day:
             self._day = hoje

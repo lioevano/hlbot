@@ -27,6 +27,10 @@ def _perp_principal(coin: str) -> bool:
     return ":" not in coin and not coin.startswith("@") and "/" not in coin
 
 
+def _equity_valida(equity) -> bool:
+    return isinstance(equity, (int, float)) and math.isfinite(equity) and equity > 0
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -190,11 +194,20 @@ class Bot:
         log.info("Patrimônio de referência do dia: %.2f", equity)
 
     def _stop_update(self, equity: float) -> bool:
+        if not _equity_valida(equity):
+            log.warning("Leitura de patrimônio inválida (%r); stop não avaliado", equity)
+            return False
         dia = self.daily_stop.day
         disparou = self.daily_stop.update(equity, self.clock())
         if self.daily_stop.day != dia:
             self._save_stop_ref()
         return disparou
+
+    def _exigir_equity(self, account: AccountState) -> None:
+        if not _equity_valida(account.equity):
+            log.error("Patrimônio da conta é 0 ou ilegível na rede %s (%r); deposite USDC "
+                      "ou confira HL_ACCOUNT_ADDRESS", self.settings.mode, account.equity)
+            raise SystemExit(1)
 
     def startup(self) -> None:
         if self.store.get_state("stop_dia") == self._hoje():
@@ -221,12 +234,14 @@ class Bot:
         if account is None:
             log.error("Não foi possível consultar a conta na partida; tente de novo")
             raise SystemExit(1)
+        self._exigir_equity(account)
 
         self._sync_leaders(Source.STARTUP, account.equity)
         final = self.reconcile_account()
         if final is None:
             log.error("Não foi possível consultar a conta na partida; tente de novo")
             raise SystemExit(1)
+        self._exigir_equity(final)
         self._start_daily_stop(final.equity)
         self.feed.start()
         log.info("Bot iniciado (modo %s)", self.settings.mode)
@@ -361,7 +376,7 @@ class Bot:
                 log.warning("Posição órfã em %s (%g) sem perna; fechando", coin, pos)
             self.sync_coin(coin, account, allow_increase=False)
         final = self._account("conferência")
-        if final is not None:
+        if final is not None and math.isfinite(final.equity):
             self.store.log_equity(final.equity)
         return final
 

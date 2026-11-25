@@ -618,3 +618,34 @@ def test_stop_ref_falha_de_gravacao_nao_derruba(tmp_path):
     store.set_state = boom
     bot.startup()
     assert bot.daily_stop.ref_equity == 1000.0
+
+
+@pytest.mark.parametrize("equity", [0.0, -5.0, float("nan"), None])
+def test_partida_com_patrimonio_zero_aborta(tmp_path, caplog, equity):
+    ex = FakeExecutor(positions={"ETH": 1.0}, equity=equity)
+    bot, store, _, _, feed = make_bot(tmp_path, executor=ex)
+    with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as e:
+        bot.startup()
+    assert e.value.code == 1
+    assert store.get_state("stop_dia") is None
+    assert store.get_state("stop_ref") is None
+    assert ex.sent == []
+    assert feed.started == 0
+    assert any(r.levelno == logging.ERROR and "Patrimônio da conta" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_patrimonio_zero_durante_execucao_nao_dispara_stop(tmp_path, caplog):
+    ex = FakeExecutor(equity=1000.0)
+    bot, store, _, _, feed = make_bot(tmp_path, executor=ex)
+    bot.startup()
+    for ruim in (0.0, float("nan")):
+        ex.equity = ruim
+        with caplog.at_level(logging.WARNING):
+            bot.reconcile()
+        bot.handle(ws("BTC", 0.0))
+    assert store.get_state("stop_dia") is None
+    assert bot.daily_stop.ref_equity == 1000.0
+    assert feed.stopped == 0
+    assert any(r.levelno == logging.WARNING and "stop não avaliado" in r.getMessage()
+               for r in caplog.records)

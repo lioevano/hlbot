@@ -168,8 +168,22 @@ def test_live_set_leverage():
 
 
 class FakeInfo:
-    def __init__(self, universe=None, state=None, mids=None, post=None):
+    def __init__(self, universe=None, state=None, mids=None, post=None,
+                 abstraction="default", spot=None):
         self._u, self._s, self._m, self._p = universe, state, mids, post
+        self._abs, self._spot = abstraction, spot
+        self.abs_calls = 0
+        self.spot_calls = 0
+
+    def query_user_abstraction_state(self, user):
+        self.abs_calls += 1
+        if isinstance(self._abs, Exception):
+            raise self._abs
+        return self._abs
+
+    def spot_user_state(self, address):
+        self.spot_calls += 1
+        return self._spot
 
     def meta(self):
         return {"universe": self._u}
@@ -248,3 +262,89 @@ def test_live_clientes_com_timeout(escrever_config, monkeypatch):
     make_live_executor(_settings(escrever_config, "testnet"))
     assert len(_Capturar.chamadas) == 2
     assert all(k.get("timeout") == 10 for k in _Capturar.chamadas)
+
+
+ADDR = "0x" + "b" * 40
+
+
+def _perp(value, positions=()):
+    return {"marginSummary": {"accountValue": value},
+            "assetPositions": [{"position": {"coin": c, "szi": z}} for c, z in positions]}
+
+
+def _spot(usdc="999.0"):
+    bal = [{"coin": "HYPE", "total": "3.0", "hold": "0.0"}]
+    if usdc is not None:
+        bal.append({"coin": "USDC", "total": usdc, "hold": "0.0"})
+    return {"balances": bal}
+
+
+def test_account_equity_unificada():
+    from hlbot.market import account_equity
+    assert account_equity(_perp("0.0"), _spot("999.0"), "unifiedAccount") == 999.0
+
+
+def test_account_equity_unificada_com_posicoes():
+    from hlbot.market import account_equity
+    assert account_equity(_perp("50.0"), _spot("949.0"), "unifiedAccount") == 999.0
+    assert account_equity(_perp("50.0"), _spot("949.0"), "PortfolioMargin") == 999.0
+
+
+def test_account_equity_nao_unificada_ignora_spot():
+    from hlbot.market import account_equity
+    assert account_equity(_perp("123.5"), _spot("999.0"), "default") == 123.5
+    assert account_equity(_perp("123.5"), _spot("999.0"), None) == 123.5
+
+
+def test_account_equity_sem_usdc_so_perps():
+    from hlbot.market import account_equity
+    assert account_equity(_perp("10.0"), _spot(None), "unifiedAccount") == 10.0
+    assert account_equity(_perp("10.0"), None, "unifiedAccount") == 10.0
+
+
+def test_live_account_unificada():
+    info = FakeInfo(state=_perp("0.0"), abstraction="unifiedAccount", spot=_spot("999.0"))
+    acc = LiveExecutor(FakeExchange(), info, ADDR, 1.0).account()
+    assert acc.equity == 999.0 and acc.positions == {}
+
+
+def test_live_account_nao_unificada_nao_consulta_spot():
+    info = FakeInfo(state=_perp("123.5"), abstraction="default", spot=_spot("999.0"))
+    assert LiveExecutor(FakeExchange(), info, ADDR, 1.0).account().equity == 123.5
+    assert info.spot_calls == 0
+
+
+def test_leader_source_unificado():
+    from hlbot.market import LeaderSource
+    info = FakeInfo(state=_perp("50.0", [("ETH", "1.0")]), abstraction="unifiedAccount",
+                    spot=_spot("949.0"))
+    st = LeaderSource(info).state("0xabc")
+    assert st.equity == 999.0 and st.positions == {"ETH": 1.0}
+
+
+def test_falha_na_abstracao_usa_so_perps(caplog):
+    import logging
+    info = FakeInfo(state=_perp("40.0"), abstraction=ConnectionError("caiu"),
+                    spot=_spot("999.0"))
+    ex = LiveExecutor(FakeExchange(), info, ADDR, 1.0)
+    with caplog.at_level(logging.WARNING):
+        assert ex.account().equity == 40.0
+    assert any(r.levelno == logging.WARNING and "abstração" in r.getMessage()
+               for r in caplog.records)
+    assert info.spot_calls == 0
+    ex.account()
+    assert info.abs_calls == 2  # falha não fica em cache
+
+
+def test_abstracao_em_cache_por_10_min():
+    from hlbot.market import EquityReader
+    agora = [1000.0]
+    info = FakeInfo(state=_perp("0.0"), abstraction="unifiedAccount", spot=_spot("999.0"))
+    reader = EquityReader(info, clock=lambda: agora[0])
+    assert reader.equity(ADDR, _perp("0.0")) == 999.0
+    agora[0] += 599
+    assert reader.equity(ADDR, _perp("0.0")) == 999.0
+    assert info.abs_calls == 1
+    agora[0] += 2
+    reader.equity(ADDR, _perp("0.0"))
+    assert info.abs_calls == 2

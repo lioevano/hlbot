@@ -128,8 +128,8 @@ subir de novo, o bot retoma a partir do que está salvo no banco.
 
 - `0` — encerrado normalmente (Ctrl+C).
 - `1` — erro de configuração (mensagem "Erro de configuração: ..."), falha ao
-  preparar o bot ou ao consultar preços/conta na partida, ou `CONFIRMO` não
-  digitado no modo `mainnet`.
+  preparar o bot ou ao consultar preços/conta na partida, patrimônio da conta 0
+  ou ilegível na partida, ou `CONFIRMO` não digitado no modo `mainnet`.
 - `2` — o stop diário já disparou hoje (UTC); a partida é recusada até o dia
   seguinte.
 - `3` — o stop diário disparou nesta execução: o bot fechou as posições e
@@ -141,6 +141,10 @@ A referência é o patrimônio às 00:00 UTC (ou o do primeiro start do dia, se 
 posições (reduce-only), marca todas as pernas como "ignorada até zerar", grava
 o dia no banco e encerra com código 3. No dia seguinte (UTC) ele volta a rodar,
 mas só copia aberturas novas.
+
+O patrimônio é o valor da conta de perps; em contas unificadas (ou portfolio
+margin) soma-se o USDC spot, que é a garantia dos perps. Uma leitura 0 ou
+inválida durante a execução não dispara o stop (só gera um aviso no log).
 
 ## Onde ficam os arquivos
 
