@@ -1,0 +1,352 @@
+import logging
+import sqlite3
+from datetime import datetime, timezone
+
+import pytest
+
+from hlbot import app, logsetup
+from hlbot.app import Bot
+from hlbot.config import ConfigError, ExecConfig, Leader, RiskConfig, Settings
+from hlbot.engine import Engine
+from hlbot.executor import SimExecutor
+from hlbot.feed import FeedRestarted, LeaderPosEvent
+from hlbot.models import (AccountState, CoinInfo, Leg, LegState, LeaderState, OrderResult,
+                          Source)
+from hlbot.store import Store
+
+ADDR_A = "0x" + "a" * 40
+ADDR_B = "0x" + "b" * 40
+AGORA = datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc)
+HOJE = "2026-11-24"
+
+
+class FakeMarket:
+    def __init__(self, prices=None, infos=None):
+        self.prices = dict(prices or {"BTC": 100.0, "ETH": 50.0})
+        self._mids = {}
+        self.infos = infos or {"BTC": CoinInfo("BTC", 5, 40, False),
+                               "ETH": CoinInfo("ETH", 4, 25, False)}
+
+    def refresh_mids(self):
+        self._mids = dict(self.prices)
+
+    def mid(self, coin):
+        return self._mids.get(coin)
+
+    def coin_info(self, coin):
+        return self.infos.get(coin)
+
+
+class FakeLeaders:
+    def __init__(self, states=None, lev=(20, True)):
+        self.states = states or {}
+        self.lev = lev
+        self.lev_calls = []
+
+    def state(self, address):
+        s = self.states.get(address, LeaderState(10000.0, {}, {}))
+        if isinstance(s, Exception):
+            raise s
+        return s
+
+    def leverage(self, address, coin):
+        self.lev_calls.append((address, coin))
+        return self.lev
+
+
+class FakeFeed:
+    def __init__(self):
+        self.started = 0
+        self.stopped = 0
+
+    def start(self):
+        self.started += 1
+
+    def stop(self):
+        self.stopped += 1
+
+
+class FakeExecutor:
+    """Executa tudo na hora; reject_increase recusa aumentos."""
+
+    def __init__(self, positions=None, equity=1000.0, reject_increase=False):
+        self.positions = dict(positions or {})
+        self.equity = equity
+        self.reject_increase = reject_increase
+        self.sent = []
+        self.lev = []
+        self.fail_account = False
+
+    def account(self):
+        if self.fail_account:
+            raise ConnectionError("rede fora")
+        return AccountState(self.equity, dict(self.positions))
+
+    def set_leverage(self, coin, leverage, is_cross):
+        self.lev.append((coin, leverage, is_cross))
+        return True
+
+    def send(self, intent, mid, coin_info):
+        self.sent.append(intent)
+        if intent.increase and self.reject_increase:
+            return OrderResult(False, 0.0, None, "rejeitada")
+        sign = 1 if intent.is_buy else -1
+        new = round(self.positions.get(intent.coin, 0.0) + sign * intent.sz, 9)
+        if new == 0:
+            self.positions.pop(intent.coin, None)
+        else:
+            self.positions[intent.coin] = new
+        return OrderResult(True, intent.sz, mid, None)
+
+
+class FakeQueue:
+    def get(self, timeout=None):
+        raise KeyboardInterrupt
+
+
+def settings(tmp_path, mode="simulacao", lideres=None):
+    return Settings(
+        mode=mode,
+        account_address=None,
+        secret_key=None,
+        lideres=lideres or (Leader("A", ADDR_A, 50.0),),
+        risco=RiskConfig(5.0, 3.0, 5.0, frozenset(), frozenset()),
+        execucao=ExecConfig(1.0, 10.0, 0.05, 0.045),
+        capital_simulacao_usd=1000.0,
+        db_path=tmp_path / "t.db",
+        log_dir=tmp_path / "logs",
+    )
+
+
+def make_bot(tmp_path, executor=None, leaders=None, market=None, mode="simulacao",
+             lideres=None, store=None, input_fn=input, events=None):
+    s = settings(tmp_path, mode, lideres)
+    store = store or Store(s.db_path)
+    market = market or FakeMarket()
+    if executor is None:
+        executor = SimExecutor(store, 1000.0, market, 0.05, 0.045)
+    engine = Engine(s.risco, s.lideres, store.load_legs())
+    feed = FakeFeed()
+    bot = Bot(s, store, engine, executor, market, leaders or FakeLeaders(), feed,
+              clock=lambda: AGORA, input_fn=input_fn, events=events)
+    return bot, store, executor, market, feed
+
+
+def ws(coin, pos, leader="A"):
+    return LeaderPosEvent(leader, coin, pos, Source.WS)
+
+
+def test_fluxo_abre_e_fecha(tmp_path):
+    bot, store, ex, market, feed = make_bot(tmp_path)
+    bot.startup()
+    assert feed.started == 1
+    bot.handle(ws("BTC", 10.0))
+    assert ex.account().positions == {"BTC": pytest.approx(0.5)}
+    bot.handle(ws("BTC", 0.0))
+    assert ex.account().positions == {}
+    assert store.load_legs() == {}
+
+
+def test_startup_pre_existente_nao_copia(tmp_path):
+    leaders = FakeLeaders({ADDR_A: LeaderState(10000.0, {"BTC": 10.0}, {"BTC": (20, True)})})
+    bot, store, ex, _, _ = make_bot(tmp_path, leaders=leaders)
+    bot.startup()
+    assert ex.account().positions == {}
+    leg = store.load_legs()[("A", "BTC")]
+    assert leg.state == LegState.IGNORADA and leg.reason == "pre_existente"
+
+
+def test_stop_diario_fecha_e_marca(tmp_path):
+    leaders = FakeLeaders()
+    bot, store, ex, market, feed = make_bot(tmp_path, leaders=leaders)
+    bot.startup()
+    bot.handle(ws("BTC", 100.0))  # 5 BTC, notional 500
+    leaders.states[ADDR_A] = LeaderState(10000.0, {"BTC": 100.0}, {})
+    assert ex.account().positions == {"BTC": pytest.approx(5.0)}
+    market.prices["BTC"] = 89.0  # perda ~55 > 5% de 1000
+    with pytest.raises(SystemExit) as e:
+        bot.reconcile()
+    assert e.value.code == 3
+    assert ex.account().positions == {}
+    assert store.get_state("stop_dia") == HOJE
+    legs = store.load_legs()
+    assert legs and all(l.state == LegState.IGNORADA and l.reason == "stop"
+                        for l in legs.values())
+    assert feed.stopped == 1
+
+
+def test_recusa_partida_apos_stop(tmp_path):
+    bot, store, ex, _, feed = make_bot(tmp_path, executor=FakeExecutor())
+    store.set_state("stop_dia", HOJE)
+    with pytest.raises(SystemExit) as e:
+        bot.startup()
+    assert e.value.code == 2
+    assert feed.started == 0
+
+
+def test_mainnet_exige_confirmo(tmp_path):
+    ex = FakeExecutor(positions={"ETH": 1.0})
+    bot, _, _, _, feed = make_bot(tmp_path, executor=ex, mode="mainnet",
+                                  input_fn=lambda prompt="": "sim")
+    with pytest.raises(SystemExit) as e:
+        bot.startup()
+    assert e.value.code == 1
+    assert ex.sent == [] and feed.started == 0
+
+
+def test_mainnet_confirmo_segue(tmp_path):
+    ex = FakeExecutor()
+    bot, _, _, _, feed = make_bot(tmp_path, executor=ex, mode="mainnet",
+                                  input_fn=lambda prompt="": "CONFIRMO")
+    bot.startup()
+    assert feed.started == 1
+
+
+def test_aumento_rejeitado_nao_persegue(tmp_path):
+    ex = FakeExecutor(reject_increase=True)
+    leaders = FakeLeaders()
+    bot, store, _, _, _ = make_bot(tmp_path, executor=ex, leaders=leaders)
+    bot.startup()
+    bot.handle(ws("BTC", 10.0))
+    assert len(ex.sent) == 1 and ex.sent[0].increase
+    assert bot.engine.target("BTC") == 0
+    leg = store.load_legs()[("A", "BTC")]
+    assert leg.state == LegState.IGNORADA and leg.reason == "nao_executado"
+    leaders.states[ADDR_A] = LeaderState(10000.0, {"BTC": 10.0}, {})
+    bot.reconcile()
+    assert len(ex.sent) == 1
+
+
+def test_posicao_orfa_e_fechada(tmp_path, caplog):
+    ex = FakeExecutor()
+    bot, _, _, _, _ = make_bot(tmp_path, executor=ex)
+    bot.startup()
+    ex.positions["ETH"] = 1.0
+    with caplog.at_level(logging.WARNING):
+        bot.reconcile()
+    assert len(ex.sent) == 1
+    o = ex.sent[0]
+    assert (o.coin, o.is_buy, o.sz, o.reduce_only) == ("ETH", False, 1.0, True)
+    assert any("órfã" in r.getMessage() and r.levelno == logging.WARNING
+               for r in caplog.records)
+
+
+def test_falha_consulta_lider_nao_derruba(tmp_path):
+    leaders = FakeLeaders({
+        ADDR_A: LeaderState(10000.0, {"BTC": 10.0}, {}),
+        ADDR_B: ConnectionError("rede fora"),
+    })
+    lideres = (Leader("A", ADDR_A, 50.0), Leader("B", ADDR_B, 30.0))
+    bot, store, ex, _, feed = make_bot(tmp_path, executor=FakeExecutor(), leaders=leaders,
+                                       lideres=lideres)
+    bot.startup()
+    assert feed.started == 1
+    assert store.load_legs()[("A", "BTC")].reason == "pre_existente"
+    leaders.states[ADDR_A] = LeaderState(10000.0, {"BTC": 10.0, "ETH": 5.0}, {})
+    bot.reconcile()
+    assert store.load_legs()[("A", "ETH")].reason == "perdida"
+
+
+def test_ctrl_c_nao_fecha(tmp_path):
+    s = settings(tmp_path)
+    store = Store(s.db_path)
+    store.save_leg(Leg("A", "BTC", LegState.SEGUINDO, 1, 0.05, 10.0))
+    leaders = FakeLeaders({ADDR_A: LeaderState(10000.0, {"BTC": 10.0}, {})})
+    ex = FakeExecutor(positions={"BTC": 0.5})
+    bot, _, _, _, feed = make_bot(tmp_path, executor=ex, leaders=leaders, store=store,
+                                  events=FakeQueue())
+    bot.run()
+    assert not any(o.reduce_only for o in ex.sent)
+    assert ex.positions == {"BTC": 0.5}
+    assert feed.stopped == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        store.get_state("x")
+
+
+def test_alavancagem_definida_uma_vez(tmp_path):
+    ex = FakeExecutor()
+    leaders = FakeLeaders(lev=(20, True))
+    bot, _, _, _, _ = make_bot(tmp_path, executor=ex, leaders=leaders)
+    bot.startup()
+    bot.handle(ws("BTC", 10.0))
+    bot.handle(ws("BTC", 20.0))
+    assert ex.positions == {"BTC": pytest.approx(1.0)}
+    assert ex.lev == [("BTC", 5, True)]
+    assert leaders.lev_calls == [(ADDR_A, "BTC")]
+
+
+def test_alavancagem_redefinida_apos_zerar(tmp_path):
+    ex = FakeExecutor()
+    bot, _, _, _, _ = make_bot(tmp_path, executor=ex)
+    bot.startup()
+    bot.handle(ws("BTC", 10.0))
+    bot.handle(ws("BTC", 0.0))
+    bot.handle(ws("BTC", 10.0))
+    assert len(ex.lev) == 2
+
+
+def test_perna_de_lider_removido_e_apagada(tmp_path):
+    s = settings(tmp_path)
+    store = Store(s.db_path)
+    store.save_leg(Leg("Z", "BTC", LegState.SEGUINDO, 1, 0.05, 10.0))
+    ex = FakeExecutor(positions={"BTC": 0.5})
+    bot, _, _, _, _ = make_bot(tmp_path, executor=ex, store=store)
+    bot.startup()
+    assert store.load_legs() == {}
+    assert ex.positions == {}
+
+
+def test_sem_preco_nao_envia(tmp_path):
+    ex = FakeExecutor()
+    market = FakeMarket(prices={"BTC": 100.0})
+    bot, _, _, _, _ = make_bot(tmp_path, executor=ex, market=market)
+    bot.startup()
+    ex.positions["ETH"] = 1.0  # sem mid de ETH
+    bot.reconcile()
+    assert ex.sent == []
+
+
+def test_falha_conta_na_conferencia_nao_derruba(tmp_path):
+    ex = FakeExecutor()
+    bot, _, _, _, _ = make_bot(tmp_path, executor=ex)
+    bot.startup()
+    ex.fail_account = True
+    bot.reconcile()
+    bot.handle(ws("BTC", 10.0))
+    assert ex.sent == []
+
+
+def test_feed_reiniciado_reconcilia(tmp_path):
+    ex = FakeExecutor()
+    bot, _, _, _, _ = make_bot(tmp_path, executor=ex)
+    bot.startup()
+    ex.positions["ETH"] = 1.0
+    bot.handle(FeedRestarted())
+    assert ex.sent and ex.sent[0].coin == "ETH"
+
+
+def test_main_config_invalida(monkeypatch, capsys):
+    def boom(*a, **k):
+        raise ConfigError("faltou algo")
+    monkeypatch.setattr(app, "load_settings", boom)
+    assert app.main() == 1
+    assert "faltou algo" in capsys.readouterr().out
+
+
+def test_log_nao_vaza_segredo(tmp_path, caplog):
+    root = logging.getLogger()
+    antes = list(root.handlers)
+    try:
+        logsetup.setup(tmp_path / "logs", ["deadbeef", ""])
+        logging.getLogger("hlbot.teste").info("chave deadbeef")
+        for h in root.handlers:
+            h.flush()
+        texto = (tmp_path / "logs" / "hlbot.log").read_text(encoding="utf-8")
+        assert "***" in texto and "deadbeef" not in texto
+        assert logging.getLogger("hyperliquid").level == logging.WARNING
+        assert logging.getLogger("websocket").level == logging.WARNING
+    finally:
+        for h in list(root.handlers):
+            if h not in antes:
+                root.removeHandler(h)
+                h.close()

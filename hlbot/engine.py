@@ -261,6 +261,10 @@ class Engine:
             self._touch(leg)
         return out
 
+    def drop_leg(self, leader: str, coin: str) -> None:
+        """Remove a perna sem decisão (ex.: líder que saiu da configuração)."""
+        self._remove((leader, coin))
+
     def mark_all_ignored(self, reason: str) -> None:
         for leg in self._legs.values():
             leg.state = LegState.IGNORADA
