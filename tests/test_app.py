@@ -542,3 +542,23 @@ def test_main_clientes_info_com_timeout(tmp_path, monkeypatch):
     monkeypatch.setattr(Bot, "run", lambda self: self.store.close())
     assert app.main() == 0
     assert len(chamadas) == 2 and all(k.get("timeout") == 10 for k in chamadas)
+
+
+@pytest.mark.parametrize("metodo", ["set_state", "save_leg"])
+def test_stop_resiste_a_falha_de_gravacao(tmp_path, metodo):
+    ex = FakeExecutor()
+    bot, store, _, _, feed = make_bot(tmp_path, executor=ex)
+    bot.startup()
+    bot.handle(ws("BTC", 10.0))
+
+    def boom(*a, **k):
+        raise sqlite3.OperationalError("disco cheio")
+    setattr(store, metodo, boom)
+    with pytest.raises(SystemExit) as e:
+        bot.trigger_stop()
+    assert e.value.code == 3
+    assert any(o.reduce_only for o in ex.sent)
+    assert ex.positions == {}
+    legs = bot.engine.all_legs()
+    assert legs and all(l.state == LegState.IGNORADA and l.reason == "stop" for l in legs)
+    assert feed.stopped == 1

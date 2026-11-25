@@ -360,10 +360,17 @@ class Bot:
         log.error("STOP DIÁRIO disparado (referência %.2f); fechando tudo",
                   self.daily_stop.ref_equity)
         # grava o stop antes de tudo: qualquer falha/Ctrl+C no fechamento ainda impede
-        # que o bot volte a operar no mesmo dia UTC
-        self.store.set_state("stop_dia", self._hoje())
+        # que o bot volte a operar no mesmo dia UTC. Falha de gravação não impede o
+        # fechamento nem a saída.
         self.engine.mark_all_ignored("stop")
-        self._persist()
+        try:
+            self.store.set_state("stop_dia", self._hoje())
+        except Exception:  # noqa: BLE001
+            log.exception("Stop: falha ao gravar stop_dia")
+        try:
+            self._persist()
+        except Exception:  # noqa: BLE001
+            log.exception("Stop: falha ao gravar as pernas")
         try:
             self._fechar_tudo()
         except KeyboardInterrupt:

@@ -462,3 +462,16 @@ def test_shrink_parcial_do_lider():
 
 def test_plan_order_residuo_lado_oposto_abaixo_minimo_fecha():
     assert plan_order("X", 0.05, -0.03, 100, 2) == OrderIntent("X", True, 0.03, True, False)
+
+
+def test_shrink_lider_do_lado_oposto_usa_proporcional():
+    legs = {
+        ("A", "BTC"): Leg("A", "BTC", LegState.SEGUINDO, 1, 0.1, 10.0),  # +1.0
+        ("B", "BTC"): Leg("B", "BTC", LegState.SEGUINDO, -1, 0.02, -5.0),  # -0.1
+    }
+    e = Engine(risco(), LIDERES, legs)
+    assert e.target("BTC") == pytest.approx(0.9)
+    e.shrink_to_actual("BTC", 0.8, leader="B")  # compra de B (redução do short) rejeitada
+    assert e.target("BTC") == pytest.approx(0.8)
+    assert leg(e, "B").state == LegState.SEGUINDO
+    assert leg(e, "A").ratio == pytest.approx(0.1 * 0.8 / 0.9)

@@ -256,7 +256,8 @@ class Engine:
         out: list[Decision] = []
         if leader is not None:
             leg = self._legs.get((leader, coin))
-            if leg is not None and leg.state == LegState.SEGUINDO and not _is_zero(leg.leader_pos):
+            if (leg is not None and leg.state == LegState.SEGUINDO
+                    and _sign(leg.leader_pos * leg.ratio) == _sign(tgt)):
                 shortfall = abs(tgt) - abs(actual)
                 leg_size = abs(leg.leader_pos) * leg.ratio
                 new_size = leg_size - shortfall
