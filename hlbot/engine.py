@@ -33,6 +33,11 @@ def _is_zero(x: float) -> bool:
     return abs(x) < EPS
 
 
+def _trunc(x: float, sz_decimals: int) -> float:
+    """Trunca para sz_decimals depois de limpar ruído de float (0.7-0.4 = 0.2999...)."""
+    return round_size(round(x, 9), sz_decimals)
+
+
 def _sign(x: float) -> int:
     if _is_zero(x):
         return 0
@@ -227,7 +232,8 @@ class Engine:
             size, cut = cap_units, "teto_moeda"
         if room_units < size:
             size, cut = room_units, "teto_conta"
-        size = max(0.0, size)
+        # só o tamanho enviável (arredondado a szDecimals) conta; a perna é gravada com ele
+        size = _trunc(max(0.0, size), ctx.coin_info.sz_decimals)
         if size * ctx.px < MIN_NOTIONAL:
             return ignore("abaixo_minimo", f"notional {size * ctx.px:.2f} < {MIN_NOTIONAL}")
         self._put(Leg(leader, coin, LegState.SEGUINDO, side, size / abs(new_pos), new_pos))
@@ -266,11 +272,11 @@ def plan_order(
     coin: str, target: float, actual: float, px: float, sz_decimals: int
 ) -> OrderIntent | None:
     """Ordem para levar a posição real (`actual`) ao `target`."""
-    delta = round_size(target - actual, sz_decimals)
+    delta = _trunc(target - actual, sz_decimals)
     if delta == 0:
         return None
     if _is_zero(target):
-        sz = round_size(abs(actual), sz_decimals)
+        sz = _trunc(abs(actual), sz_decimals)
         if sz == 0:
             return None
         return OrderIntent(coin, actual < 0, sz, True, False)
@@ -278,7 +284,7 @@ def plan_order(
         return None
     if not _is_zero(actual) and _sign(target) != _sign(actual):
         # lados opostos: primeiro fecha; o resto fica para a próxima sincronização
-        close_sz = round_size(abs(actual), sz_decimals)
+        close_sz = _trunc(abs(actual), sz_decimals)
         if close_sz > 0:
             return OrderIntent(coin, actual < 0, close_sz, True, False)
     increase = abs(target) > abs(actual)

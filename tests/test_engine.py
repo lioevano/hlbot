@@ -397,3 +397,38 @@ def test_plan_order_outros():
     assert plan_order("BTC", 0.5, -0.3, 100, 3) == OrderIntent("BTC", True, 0.3, True, False)
     # arredondamento trunca
     assert plan_order("BTC", 0.5009, 0, 100, 3) == OrderIntent("BTC", True, 0.5, False, True)
+
+
+# ---------- regressões da revisão ----------
+
+X1 = CoinInfo("X", 1, 10, False)  # sz_decimals grosso
+
+
+def test_abertura_usa_tamanho_arredondado_abaixo_minimo():
+    # 3.8 * 0.05 = 0.19 ($11.40), mas só 0.1 ($6) é enviável → abaixo_minimo
+    e = engine()
+    ds = e.on_leader_change("A", "X", 3.8, WS, ctx(px=60, coin_info=X1))
+    assert ds[0].reason == "abaixo_minimo"
+    assert e.target("X") == 0
+
+
+def test_abertura_grava_ratio_do_tamanho_arredondado():
+    # 5 * 0.05 = 0.25 → enviável 0.2 ($12) → ratio 0.04, alvo 0.2
+    e = engine()
+    e.on_leader_change("A", "X", 5, WS, ctx(px=60, coin_info=X1))
+    assert e.target("X") == pytest.approx(0.2)
+    assert leg(e, "A", "X").ratio == pytest.approx(0.04)
+    assert plan_order("X", e.target("X"), 0, 60, 1) == OrderIntent("X", True, 0.2, False, True)
+
+
+def test_abertura_arredondamento_tolera_erro_de_float():
+    # 0.35 * 2 em float não pode virar 0.6 ao truncar
+    e = engine()
+    e.on_leader_change("A", "X", 14, WS, ctx(px=60, coin_info=X1))  # 14 * 0.05 = 0.7
+    assert e.target("X") == pytest.approx(0.7)
+
+
+def test_plan_order_delta_sem_perder_lote():
+    assert plan_order("BTC", 0.7, 0.4, 100, 3) == OrderIntent("BTC", True, 0.3, False, True)
+    assert plan_order("BTC", 0.4, 0.7, 100, 3) == OrderIntent("BTC", False, 0.3, True, False)
+    assert plan_order("BTC", -0.7, -0.4, 100, 3) == OrderIntent("BTC", False, 0.3, False, True)
