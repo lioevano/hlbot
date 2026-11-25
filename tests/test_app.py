@@ -649,3 +649,43 @@ def test_patrimonio_zero_durante_execucao_nao_dispara_stop(tmp_path, caplog):
     assert feed.stopped == 0
     assert any(r.levelno == logging.WARNING and "stop não avaliado" in r.getMessage()
                for r in caplog.records)
+
+
+class _InfoSemAbstracao:
+    def __init__(self, value="1000.0"):
+        self.value = value
+
+    def user_state(self, address):
+        return {"marginSummary": {"accountValue": self.value}, "assetPositions": []}
+
+    def query_user_abstraction_state(self, user):
+        raise ConnectionError("abstração fora")
+
+    def spot_user_state(self, address):
+        raise AssertionError("não deveria consultar spot")
+
+
+def test_falha_de_abstracao_do_lider_pula_so_ele(tmp_path):
+    from hlbot.market import AbstractionUnavailable
+    leaders = FakeLeaders({
+        ADDR_A: LeaderState(10000.0, {"BTC": 10.0}, {}),
+        ADDR_B: AbstractionUnavailable("abstração de B indisponível"),
+    })
+    lideres = (Leader("A", ADDR_A, 50.0), Leader("B", ADDR_B, 30.0))
+    bot, store, _, _, feed = make_bot(tmp_path, executor=FakeExecutor(), leaders=leaders,
+                                      lideres=lideres)
+    bot.startup()
+    assert feed.started == 1
+    assert store.load_legs()[("A", "BTC")].reason == "pre_existente"
+    assert "B" not in bot._leader_eq
+
+
+def test_partida_com_falha_de_abstracao_da_conta_sai_1(tmp_path):
+    from hlbot.executor import LiveExecutor
+    ex = LiveExecutor(object(), _InfoSemAbstracao(), ADDR_B, 1.0)
+    bot, store, _, _, feed = make_bot(tmp_path, executor=ex)
+    with pytest.raises(SystemExit) as e:
+        bot.startup()
+    assert e.value.code == 1
+    assert store.get_state("stop_ref") is None and store.get_state("stop_dia") is None
+    assert feed.started == 0

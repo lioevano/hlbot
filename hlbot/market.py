@@ -37,15 +37,32 @@ def account_equity(perp_state: dict, spot_state: dict | None,
     return perps + _spot_usdc(spot_state)
 
 
+class AbstractionUnavailable(Exception):
+    """Abstração da conta ilegível e sem valor anterior: o patrimônio não é confiável."""
+
+
 class EquityReader:
-    """Calcula o patrimônio de um endereço, guardando a abstração da conta por 10 min."""
+    """Calcula o patrimônio de um endereço, guardando a abstração da conta por 10 min.
+
+    Falha na consulta da abstração: reusa o último valor conhecido (mesmo vencido);
+    sem nenhum, levanta AbstractionUnavailable para quem chama pular o ciclo.
+    """
 
     def __init__(self, info, clock: Callable[[], float] = time.monotonic):
         self._info = info
         self._clock = clock
         self._cache: dict[str, tuple[str, float]] = {}
+        self._aviso: dict[str, float] = {}
 
-    def abstraction(self, address: str) -> str | None:
+    def _avisar(self, address: str, agora: float, msg: str, *args) -> None:
+        ultimo = self._aviso.get(address)
+        if ultimo is None or agora - ultimo > ABSTRACTION_TTL_S:
+            self._aviso[address] = agora
+            log.warning(msg, *args)
+        else:
+            log.debug(msg, *args)
+
+    def abstraction(self, address: str) -> str:
         hit = self._cache.get(address)
         agora = self._clock()
         if hit is not None and agora - hit[1] <= ABSTRACTION_TTL_S:
@@ -53,10 +70,14 @@ class EquityReader:
         try:
             valor = str(self._info.query_user_abstraction_state(address))
         except Exception as e:  # noqa: BLE001 - rede/formato inesperado
-            antigo = hit[0] if hit is not None else None
-            log.warning("Falha ao consultar a abstração da conta %s: %s; usando %s",
-                        address, e, antigo or "só perps")
-            return antigo
+            if hit is None:
+                self._avisar(address, agora, "Falha ao consultar a abstração da conta %s: "
+                             "%s; patrimônio não lido", address, e)
+                raise AbstractionUnavailable(
+                    f"abstração da conta {address} indisponível: {e}") from e
+            self._avisar(address, agora, "Falha ao consultar a abstração da conta %s: %s; "
+                         "usando a anterior (%s)", address, e, hit[0])
+            return hit[0]
         self._cache[address] = (valor, agora)
         return valor
 

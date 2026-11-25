@@ -322,18 +322,65 @@ def test_leader_source_unificado():
     assert st.equity == 999.0 and st.positions == {"ETH": 1.0}
 
 
-def test_falha_na_abstracao_usa_so_perps(caplog):
+def test_falha_na_abstracao_sem_cache_levanta(caplog):
     import logging
+    from hlbot.market import AbstractionUnavailable, LeaderSource
     info = FakeInfo(state=_perp("40.0"), abstraction=ConnectionError("caiu"),
                     spot=_spot("999.0"))
     ex = LiveExecutor(FakeExchange(), info, ADDR, 1.0)
     with caplog.at_level(logging.WARNING):
-        assert ex.account().equity == 40.0
+        with pytest.raises(AbstractionUnavailable):
+            ex.account()
     assert any(r.levelno == logging.WARNING and "abstração" in r.getMessage()
                for r in caplog.records)
     assert info.spot_calls == 0
-    ex.account()
+    with pytest.raises(AbstractionUnavailable):
+        ex.account()
     assert info.abs_calls == 2  # falha não fica em cache
+    with pytest.raises(AbstractionUnavailable):
+        LeaderSource(info).state("0xabc")
+
+
+def test_falha_na_abstracao_com_cache_vencido_reusa():
+    from hlbot.market import EquityReader
+    agora = [1000.0]
+    info = FakeInfo(state=_perp("0.0"), abstraction="unifiedAccount", spot=_spot("999.0"))
+    reader = EquityReader(info, clock=lambda: agora[0])
+    assert reader.equity(ADDR, _perp("0.0")) == 999.0
+    agora[0] += 700
+    info._abs = ConnectionError("caiu")
+    assert reader.equity(ADDR, _perp("0.0")) == 999.0
+    assert info.abs_calls == 2
+
+
+def test_aviso_de_falha_limitado_por_10_min(caplog):
+    import logging
+    from hlbot.market import AbstractionUnavailable, EquityReader
+    agora = [1000.0]
+    info = FakeInfo(state=_perp("0.0"), abstraction=ConnectionError("caiu"))
+    reader = EquityReader(info, clock=lambda: agora[0])
+
+    def avisos():
+        return sum(1 for r in caplog.records
+                   if r.levelno == logging.WARNING and "abstração" in r.getMessage())
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            with pytest.raises(AbstractionUnavailable):
+                reader.equity(ADDR, _perp("0.0"))
+        assert avisos() == 1
+        agora[0] += 601
+        with pytest.raises(AbstractionUnavailable):
+            reader.equity(ADDR, _perp("0.0"))
+        assert avisos() == 2
+
+
+def test_falha_no_spot_unificado_levanta():
+    class SpotQuebrado(FakeInfo):
+        def spot_user_state(self, address):
+            raise ConnectionError("spot fora")
+    info = SpotQuebrado(state=_perp("50.0"), abstraction="unifiedAccount")
+    with pytest.raises(ConnectionError):
+        LiveExecutor(FakeExchange(), info, ADDR, 1.0).account()
 
 
 def test_abstracao_em_cache_por_10_min():
