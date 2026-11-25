@@ -562,3 +562,59 @@ def test_stop_resiste_a_falha_de_gravacao(tmp_path, metodo):
     legs = bot.engine.all_legs()
     assert legs and all(l.state == LegState.IGNORADA and l.reason == "stop" for l in legs)
     assert feed.stopped == 1
+
+
+def test_stop_ref_retomada_no_mesmo_dia(tmp_path, caplog):
+    ex = FakeExecutor(equity=960.0)
+    bot, store, _, _, _ = make_bot(tmp_path, executor=ex)
+    store.set_state("stop_ref", f"{HOJE}|1000.0")
+    with caplog.at_level(logging.INFO):
+        bot.startup()
+    assert bot.daily_stop.ref_equity == 1000.0
+    assert any("Referência do stop diário retomada" in r.getMessage() for r in caplog.records)
+    ex.equity = 950.0
+    with pytest.raises(SystemExit) as e:
+        bot.reconcile()
+    assert e.value.code == 3
+
+
+def test_stop_ref_de_outro_dia_ignorada(tmp_path):
+    ex = FakeExecutor(equity=960.0)
+    bot, store, _, _, _ = make_bot(tmp_path, executor=ex)
+    store.set_state("stop_ref", "2026-11-23|1000.0")
+    bot.startup()
+    assert bot.daily_stop.ref_equity == 960.0
+    assert store.get_state("stop_ref") == f"{HOJE}|960.0"
+
+
+def test_stop_ref_corrompida(tmp_path, caplog):
+    ex = FakeExecutor(equity=960.0)
+    bot, store, _, _, _ = make_bot(tmp_path, executor=ex)
+    store.set_state("stop_ref", "lixo")
+    with caplog.at_level(logging.WARNING):
+        bot.startup()
+    assert bot.daily_stop.ref_equity == 960.0
+    assert any(r.levelno == logging.WARNING and "stop_ref" in r.getMessage()
+               for r in caplog.records)
+    assert store.get_state("stop_ref") == f"{HOJE}|960.0"
+
+
+def test_stop_ref_salva_na_virada_do_dia(tmp_path):
+    ex = FakeExecutor(equity=1000.0)
+    bot, store, _, _, _ = make_bot(tmp_path, executor=ex)
+    bot.startup()
+    assert store.get_state("stop_ref") == f"{HOJE}|1000.0"
+    bot.clock = lambda: datetime(2026, 11, 25, 0, 0, 1, tzinfo=timezone.utc)
+    ex.equity = 990.0
+    bot.reconcile()
+    assert store.get_state("stop_ref") == "2026-11-25|990.0"
+
+
+def test_stop_ref_falha_de_gravacao_nao_derruba(tmp_path):
+    bot, store, _, _, _ = make_bot(tmp_path, executor=FakeExecutor())
+
+    def boom(*a, **k):
+        raise sqlite3.OperationalError("disco cheio")
+    store.set_state = boom
+    bot.startup()
+    assert bot.daily_stop.ref_equity == 1000.0

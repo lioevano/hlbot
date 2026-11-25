@@ -137,7 +137,7 @@ subir de novo, o bot retoma a partir do que está salvo no banco.
 
 ### Stop diário
 
-A referência é o patrimônio do início do dia UTC (ou o da partida, se esta for depois). Ao disparar, o bot fecha todas as
+A referência é o patrimônio às 00:00 UTC (ou o do primeiro start do dia, se este for depois) e é mantida ao reiniciar no mesmo dia UTC. Ao disparar, o bot fecha todas as
 posições (reduce-only), marca todas as pernas como "ignorada até zerar", grava
 o dia no banco e encerra com código 3. No dia seguinte (UTC) ele volta a rodar,
 mas só copia aberturas novas.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import time
 from datetime import datetime, timezone
@@ -152,6 +153,49 @@ class Bot:
             linhas.append(f"Moedas bloqueadas: {', '.join(sorted(r.moedas_bloqueadas))}")
         return "\n".join(linhas)
 
+    def _load_stop_ref(self) -> float | None:
+        """Referência do stop gravada para hoje (UTC), ou None se ausente/de outro dia/inválida."""
+        try:
+            raw = self.store.get_state("stop_ref")
+        except Exception:  # noqa: BLE001 - banco
+            log.exception("Falha ao ler stop_ref; usando o patrimônio atual")
+            return None
+        if raw is None:
+            return None
+        try:
+            dia, valor = raw.split("|", 1)
+            ref = float(valor)
+            if not math.isfinite(ref) or ref <= 0:
+                raise ValueError(valor)
+        except ValueError:
+            log.warning("stop_ref corrompido (%r); ignorando", raw)
+            return None
+        return ref if dia == self._hoje() else None
+
+    def _save_stop_ref(self) -> None:
+        try:
+            self.store.set_state(
+                "stop_ref", f"{self.daily_stop.day.isoformat()}|{self.daily_stop.ref_equity!r}")
+        except Exception:  # noqa: BLE001 - banco
+            log.exception("Falha ao gravar stop_ref")
+
+    def _start_daily_stop(self, equity: float) -> None:
+        ref = self._load_stop_ref()
+        if ref is not None:
+            self.daily_stop.start(ref, self.clock())
+            log.info("Referência do stop diário retomada: %.2f (%s)", ref, self._hoje())
+            return
+        self.daily_stop.start(equity, self.clock())
+        self._save_stop_ref()
+        log.info("Patrimônio de referência do dia: %.2f", equity)
+
+    def _stop_update(self, equity: float) -> bool:
+        dia = self.daily_stop.day
+        disparou = self.daily_stop.update(equity, self.clock())
+        if self.daily_stop.day != dia:
+            self._save_stop_ref()
+        return disparou
+
     def startup(self) -> None:
         if self.store.get_state("stop_dia") == self._hoje():
             log.error("Stop diário já disparou hoje; tente amanhã (UTC)")
@@ -183,8 +227,7 @@ class Bot:
         if final is None:
             log.error("Não foi possível consultar a conta na partida; tente de novo")
             raise SystemExit(1)
-        self.daily_stop.start(final.equity, self.clock())
-        log.info("Patrimônio de referência do dia: %.2f", final.equity)
+        self._start_daily_stop(final.equity)
         self.feed.start()
         log.info("Bot iniciado (modo %s)", self.settings.mode)
 
@@ -220,7 +263,7 @@ class Bot:
                     leader_eq)
         self.sync_coin(event.coin, allow_increase=True, leader=event.leader)
         after = self._account("stop diário")
-        if after is not None and self.daily_stop.update(after.equity, self.clock()):
+        if after is not None and self._stop_update(after.equity):
             self.trigger_stop()
 
     # ---------- sincronização ----------
@@ -351,7 +394,7 @@ class Bot:
             final = self.reconcile_account()
         finally:
             self._reconciling = False
-        if final is not None and self.daily_stop.update(final.equity, self.clock()):
+        if final is not None and self._stop_update(final.equity):
             self.trigger_stop()
 
     # ---------- stop ----------

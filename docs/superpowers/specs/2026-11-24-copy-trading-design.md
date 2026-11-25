@@ -175,7 +175,7 @@ for 0, envia a ordem reduce-only de fechamento total, qualquer que seja o tamanh
 - **Teto de conta:** a soma do |notional| de todas as moedas depois da ordem ÷ patrimônio
   da conta tem que ser ≤ `teto_alavancagem_conta`. Se passar, reduz o aumento para caber.
 - **Lista de moedas:** `permitidas` (vazia = todas) e `bloqueadas`.
-- **Stop diário:** a referência é o patrimônio às 00:00 UTC, ou na partida se ela for depois.
+- **Stop diário:** a referência é o patrimônio às 00:00 UTC, ou no primeiro start do dia se for depois. Ela é gravada em `estado.stop_ref` (`AAAA-MM-DD|patrimônio`) e mantida em reinícios no mesmo dia UTC (um restart não concede novo limite); valor corrompido é ignorado com aviso.
   Checado a cada atualização do patrimônio (reconciler e fills). Ao disparar: fecha todas as
   posições com reduce-only IOC (tenta de novo até zerar), marca todas as pernas como
   `ignorada_ate_zerar` (motivo: stop), grava `stop_dia = data` no SQLite e encerra. Uma nova partida no mesmo dia UTC é recusada.
