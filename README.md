@@ -161,7 +161,8 @@ Nesse caso, confira o log e o site da Hyperliquid.
 
 Baixa o leaderboard público da Hyperliquid (mainnet) e escolhe os 10 de maior PnL
 em dólares nos últimos 30 dias entre as contas com patrimônio acima de US$50 mil,
-PnL positivo em 7 e em 30 dias e pelo menos 10 fills nos últimos 7 dias (o filtro
+PnL positivo em 7 e em 30 dias e entre 10 e 500 fills nos últimos 7 dias (acima
+disso costuma ser robô ou market maker; o filtro
 também fica escrito no topo do `config.toml`). Mostra quem **fica**, quem
 **entra** e quem **sai** e só grava depois que você digitar `ATUALIZAR`. Não usa o
 `.env` e funciona em qualquer modo.
@@ -169,6 +170,9 @@ também fica escrito no topo do `config.toml`). Mostra quem **fica**, quem
 - O `config.toml` anterior fica salvo em `config.toml.bak`. Só os blocos
   `[[lideres]]` e o comentário acima deles mudam; o resto do arquivo fica igual.
 - Cada líder recebe a mesma fatia (10% com 10 líderes).
+- A API limita o número de consultas (erro 429). O comando espera e tenta de novo
+  (até cerca de 2 min por conta). Se ainda falhar, cancela sem alterar o
+  `config.toml`; rode de novo depois de alguns minutos.
 - Quem continua mantém o nome. Quem entra recebe um nome tirado do endereço
   (8 primeiros dígitos), para nunca herdar a perna de outro líder.
 - Reinicie o bot depois. Na partida, as pernas de quem saiu são apagadas e as

@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from hlbot.config import load_settings
-from hlbot.lideres import Candidato, atualizar, escolher, nomes, ranquear, reescrever
+from hlbot.lideres import Candidato, ConsultaFalhou, atualizar, escolher, nomes, ranquear, reescrever
 
 ENV = {"MODE": "simulacao"}
 
@@ -42,16 +42,49 @@ def test_ranquear_filtra_e_ordena():
         addr(7), addr(2), addr(8), addr(1), addr(6)]
 
 
-def test_escolher_exige_10_fills_e_pula_falhas():
+def test_escolher_exige_de_10_a_500_fills():
     cands = [Candidato(addr(i), 1e6, 1e5, 1e7, 1e6) for i in range(1, 6)]
+    fills = {addr(1): 501, addr(2): 9, addr(3): 500}
+    assert [(c.endereco, k) for c, k in escolher(cands, lambda e: fills.get(e, 10), n=2)] == [
+        (addr(3), 500), (addr(4), 10)]
+
+
+def test_escolher_tenta_de_novo_quando_a_api_recusa():
+    cands = [Candidato(addr(1), 1e6, 1e5, 1e7, 1e6)]
+    falhas = [RuntimeError("429"), RuntimeError("429")]
+    esperas = []
 
     def fills(end):
-        if end == addr(2):
-            raise RuntimeError("rede")
-        return 9 if end == addr(3) else 10
+        if falhas:
+            raise falhas.pop()
+        return 20
 
-    assert [(c.endereco, k) for c, k in escolher(cands, fills, n=2)] == [
-        (addr(1), 10), (addr(4), 10)]
+    assert escolher(cands, fills, espera=esperas.append)[0][1] == 20
+    assert esperas == [5, 10]
+
+
+def test_escolher_desiste_em_vez_de_pular_candidato():
+    cands = [Candidato(addr(1), 1e6, 1e5, 1e7, 1e6)]
+
+    def fills(end):
+        raise RuntimeError("429")
+
+    with pytest.raises(ConsultaFalhou):
+        escolher(cands, fills, espera=lambda s: None)
+
+
+def test_atualizar_com_api_recusando_nao_altera(tmp_path, monkeypatch, capsys):
+    import hlbot.lideres
+    monkeypatch.setattr(hlbot.lideres.time, "sleep", lambda s: None)
+    p = write_config(tmp_path)
+    original = p.read_text(encoding="utf-8")
+
+    def fills(end):
+        raise RuntimeError("429")
+
+    rc = atualizar(p, baixar=lambda: [row(5)], fills_7d=fills, input_fn=lambda _: "ATUALIZAR")
+    assert rc == 1 and p.read_text(encoding="utf-8") == original
+    assert "não foi alterado" in capsys.readouterr().out
 
 
 def test_nomes_mantem_quem_fica_e_nao_reusa_nome():

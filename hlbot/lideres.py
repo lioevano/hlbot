@@ -4,7 +4,7 @@ no leaderboard público da Hyperliquid (mainnet) e reescreve os [[lideres]] do c
 Filtro mecânico, não é recomendação de investimento:
 - patrimônio acima de US$50 mil;
 - PnL positivo em 7 e em 30 dias;
-- pelo menos 10 fills nos últimos 7 dias;
+- entre 10 e 500 fills nos últimos 7 dias (acima disso, cara de robô/market maker);
 - ordenado por PnL 30d em dólares e depois por patrimônio.
 """
 from __future__ import annotations
@@ -13,6 +13,7 @@ import json
 import logging
 import re
 import shutil
+import time
 import tomllib
 import urllib.request
 from dataclasses import dataclass
@@ -27,13 +28,15 @@ log = logging.getLogger("hlbot.lideres")
 LEADERBOARD_URL = "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard"
 PATRIMONIO_MIN = 50_000
 FILLS_7D_MIN = 10
-MAX_CONSULTAS = 120  # candidatos consultados no máximo para contar fills
+FILLS_7D_MAX = 500
+MAX_CONSULTAS = 300
+ESPERAS_S = (5, 10, 20, 40, 60)  # pausas entre tentativas quando a API recusa
 
 CABECALHO = """\
 # {n} líderes (máximo permitido pelo limite de WebSocket da API), escolhidos em {dia}
 # por filtro mecânico do leaderboard público (`python -m hlbot lideres`) — NÃO é
 # recomendação de investimento.
-# Filtro: patrimônio > US$50 mil; PnL 7d > 0 e 30d > 0; pelo menos 10 fills em 7 dias;
+# Filtro: patrimônio > US$50 mil; PnL 7d > 0 e 30d > 0; entre 10 e 500 fills em 7 dias;
 # ordenado por PnL 30d em dólares e depois por patrimônio.
 """
 
@@ -84,18 +87,32 @@ def ranquear(rows: Iterable[dict]) -> list[Candidato]:
     return out
 
 
+class ConsultaFalhou(Exception):
+    """Não deu para consultar um candidato nem depois de esperar."""
+
+
 def escolher(cands: list[Candidato], fills_7d: Callable[[str], int],
-             n: int = MAX_LIDERES) -> list[tuple[Candidato, int]]:
-    """Os n primeiros com pelo menos FILLS_7D_MIN fills em 7 dias (falha na consulta:
-    pula). Devolve cada candidato com a contagem de fills."""
+             n: int = MAX_LIDERES,
+             espera: Callable[[float], None] | None = None) -> list[tuple[Candidato, int]]:
+    """Os n primeiros com FILLS_7D_MIN a FILLS_7D_MAX fills em 7 dias, com a contagem.
+
+    Uma consulta que falha (a API limita requisições: erro 429) é repetida depois de
+    esperar. Se continuar falhando, levanta ConsultaFalhou: pular o candidato deixaria
+    a lista errada sem ninguém perceber."""
+    espera = espera or time.sleep
     out = []
     for c in cands[:MAX_CONSULTAS]:
-        try:
-            k = fills_7d(c.endereco)
-        except Exception:  # noqa: BLE001 - rede/API: pula o candidato
-            log.warning("Falha ao consultar %s; pulando", c.endereco)
-            continue
-        if k >= FILLS_7D_MIN:
+        for pausa in (*ESPERAS_S, None):
+            try:
+                k = fills_7d(c.endereco)
+                break
+            except Exception as e:  # noqa: BLE001 - rede/API
+                if pausa is None:
+                    raise ConsultaFalhou(f"{c.endereco}: {e}") from e
+                log.debug("Consulta de %s falhou (%s); nova tentativa em %gs",
+                          c.endereco, e, pausa)
+                espera(pausa)
+        if FILLS_7D_MIN <= k <= FILLS_7D_MAX:
             out.append((c, k))
             if len(out) == n:
                 break
@@ -160,8 +177,6 @@ def reescrever(texto: str, lideres: list[tuple[str, str]], fatia: float, dia: da
 
 
 def _fills_7d_mainnet() -> Callable[[str], int]:
-    import time
-
     from hyperliquid.info import Info
     from hyperliquid.utils.constants import MAINNET_API_URL
 
@@ -191,7 +206,8 @@ def atualizar(config_path: Path = Path("config.toml"),
         cands = ranquear(baixar())
         escolhidos = escolher(cands, fills_7d or _fills_7d_mainnet())
     except Exception as e:  # noqa: BLE001 - rede/API
-        print(f"Falha ao consultar o leaderboard: {e}")
+        print(f"Falha ao consultar a Hyperliquid ({e}); config.toml não foi alterado. "
+              "Tente de novo em alguns minutos.")
         return 1
     if not escolhidos:
         print("Nenhum líder passou no filtro; config.toml não foi alterado.")
