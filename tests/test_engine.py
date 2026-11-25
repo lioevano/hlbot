@@ -46,21 +46,20 @@ def test_abertura_proporcional():
     assert e.coins() == {"BTC"}
 
 
-def test_pre_existente_ignorada():
+def test_pre_existente_segue_com_tamanho_zero():
     e = engine()
     ds = e.on_leader_change("A", "BTC", 10, START, ctx())
-    assert ds[0].action == "ignorar" and ds[0].reason == "pre_existente"
-    assert leg(e, "A").state == LegState.IGNORADA
-    assert leg(e, "A").reason == "pre_existente"
+    assert ds[0].action == "acompanhar" and ds[0].reason == "pre_existente"
+    l = leg(e, "A")
+    assert l.state == LegState.SEGUINDO and l.ratio == 0 and l.reason == "pre_existente"
     assert e.target("BTC") == 0
-    assert e.coins() == set()
 
 
-def test_abertura_perdida_ignorada():
+def test_abertura_perdida_segue_com_tamanho_zero():
     e = engine()
     ds = e.on_leader_change("A", "BTC", 10, REC, ctx())
     assert ds[0].reason == "perdida"
-    assert leg(e, "A").state == LegState.IGNORADA
+    assert leg(e, "A").state == LegState.SEGUINDO and leg(e, "A").ratio == 0
     assert e.target("BTC") == 0
 
 
@@ -70,18 +69,41 @@ def test_sem_perna_zero_nada():
     assert e.all_legs() == []
 
 
-def test_ignorada_volta_apos_zerar():
+def test_pre_existente_copia_aumento_ws():
     e = engine()
     e.on_leader_change("A", "BTC", 10, START, ctx())
-    e.on_leader_change("A", "BTC", 12, WS, ctx())  # mesmo lado: só atualiza
-    assert leg(e, "A").state == LegState.IGNORADA
+    ds = e.on_leader_change("A", "BTC", 12, WS, ctx())
+    # acréscimo 2 × (0.5 × 1000 / 10000) = 0.1
+    assert ds[0].reason == "aumento"
+    assert e.target("BTC") == pytest.approx(0.1)
     assert leg(e, "A").leader_pos == 12
-    ds = e.on_leader_change("A", "BTC", 0, REC, ctx())
-    assert ds[0].action == "remover"
+
+
+def test_reducao_proporcional_de_perna_parcial():
+    e = engine()
+    e.on_leader_change("A", "BTC", 10, START, ctx())
+    e.on_leader_change("A", "BTC", 12, WS, ctx())  # alvo 0.1
+    e.on_leader_change("A", "BTC", 6, REC, ctx(total=10))  # líder vendeu metade
+    assert e.target("BTC") == pytest.approx(0.05)
+    e.on_leader_change("A", "BTC", 0, WS, ctx(total=5))
     assert e.legs_for("BTC") == []
-    e.on_leader_change("A", "BTC", 5, WS, ctx())
-    assert leg(e, "A").state == LegState.SEGUINDO
-    assert e.target("BTC") == pytest.approx(0.25)
+
+
+def test_aumento_fora_do_ws_em_perna_zero_nao_persegue():
+    e = engine()
+    e.on_leader_change("A", "BTC", 10, START, ctx())
+    e.on_leader_change("A", "BTC", 20, REC, ctx())
+    assert e.target("BTC") == 0
+    assert leg(e, "A").leader_pos == 20
+
+
+def test_aumento_ws_com_patrimonio_lider_zero_pula():
+    e = engine()
+    e.on_leader_change("A", "BTC", 10, START, ctx())
+    ds = e.on_leader_change("A", "BTC", 12, WS, ctx(leader_eq=0))
+    assert ds[0].reason == "aumento_pulado" and ds[0].detail == "patrimonio_invalido"
+    assert e.target("BTC") == 0
+    assert leg(e, "A").leader_pos == 12
 
 
 def test_conflito():
@@ -89,19 +111,29 @@ def test_conflito():
     e.on_leader_change("A", "BTC", 10, WS, ctx())
     ds = e.on_leader_change("B", "BTC", -10, WS, ctx(total=50))
     assert ds[0].reason == "conflito"
-    assert leg(e, "B").state == LegState.IGNORADA
+    assert leg(e, "B").state == LegState.SEGUINDO and leg(e, "B").ratio == 0
     assert e.target("BTC") == pytest.approx(0.5)
 
 
-def test_conflito_nao_entra_quando_a_fecha():
+def test_conflito_pula_so_o_aumento():
+    e = engine()
+    e.on_leader_change("A", "BTC", 10, WS, ctx())
+    e.on_leader_change("B", "BTC", -10, WS, ctx(total=50))
+    ds = e.on_leader_change("B", "BTC", -20, WS, ctx(total=50))  # A ainda comprado
+    assert ds[0].reason == "aumento_pulado" and ds[0].detail == "conflito"
+    assert e.target("BTC") == pytest.approx(0.5)
+    e.on_leader_change("A", "BTC", 0, WS, ctx(total=50))
+    e.on_leader_change("B", "BTC", -30, WS, ctx())  # sem conflito: copia o acréscimo
+    assert e.target("BTC") == pytest.approx(-0.3)
+
+
+def test_conflito_nao_reabre_o_que_ja_passou():
     e = engine()
     e.on_leader_change("A", "BTC", 10, WS, ctx())
     e.on_leader_change("B", "BTC", -10, WS, ctx(total=50))
     e.on_leader_change("A", "BTC", 0, WS, ctx(total=50))
     assert e.target("BTC") == 0
-    e.on_leader_change("B", "BTC", -12, WS, ctx())
-    assert leg(e, "B").state == LegState.IGNORADA
-    assert leg(e, "B").reason == "conflito"
+    e.on_leader_change("B", "BTC", -8, REC, ctx())
     assert e.target("BTC") == 0
 
 
@@ -153,8 +185,11 @@ def test_virada_perdida():
     e.on_leader_change("A", "BTC", 10, WS, ctx())
     ds = e.on_leader_change("A", "BTC", -10, REC, ctx(total=50))
     assert ds[0].reason == "virada_perdida"
-    assert leg(e, "A").state == LegState.IGNORADA
+    l = leg(e, "A")
+    assert l.state == LegState.SEGUINDO and l.ratio == 0 and l.side == -1
     assert e.target("BTC") == 0
+    e.on_leader_change("A", "BTC", -14, WS, ctx())
+    assert e.target("BTC") == pytest.approx(-0.2)
 
 
 def test_ignorada_virada_ws_reavalia():
@@ -165,11 +200,11 @@ def test_ignorada_virada_ws_reavalia():
     assert e.target("BTC") == pytest.approx(-0.5)
 
 
-def test_ignorada_virada_nao_ws_continua_ignorada():
+def test_perna_zero_virada_nao_ws_continua_zero():
     e = engine()
     e.on_leader_change("A", "BTC", 10, START, ctx())
     e.on_leader_change("A", "BTC", -10, REC, ctx())
-    assert leg(e, "A").state == LegState.IGNORADA
+    assert leg(e, "A").ratio == 0
     assert leg(e, "A").side == -1
     assert e.target("BTC") == 0
 
@@ -190,18 +225,23 @@ def test_teto_conta_corta():
     assert e.target("BTC") == pytest.approx(1)
 
 
-def test_abaixo_minimo():
+def test_abaixo_minimo_acumula():
     e = engine()
     ds = e.on_leader_change("A", "BTC", 0.1, WS, ctx())
-    assert ds[0].reason == "abaixo_minimo"
-    assert leg(e, "A").state == LegState.IGNORADA
-    assert e.target("BTC") == 0
+    assert ds[0].reason == "abertura" and "acumula" in ds[0].detail
+    assert e.target("BTC") == pytest.approx(0.005)
+    assert plan_order("BTC", e.target("BTC"), 0, 100, 3) is None  # $0.50: não envia
+    e.on_leader_change("A", "BTC", 3.1, WS, ctx())  # +3 × 0.05 = 0.15
+    assert e.target("BTC") == pytest.approx(0.155)
+    assert plan_order("BTC", e.target("BTC"), 0, 100, 3) is not None
 
 
-def test_conta_cheia_vira_abaixo_minimo():
+def test_conta_cheia_segue_com_tamanho_zero():
     e = engine()
     ds = e.on_leader_change("A", "BTC", 10, WS, ctx(total=3000))
-    assert ds[0].reason == "abaixo_minimo"
+    assert ds[0].reason == "abertura" and "teto_conta" in ds[0].detail
+    assert e.target("BTC") == 0
+    assert leg(e, "A").state == LegState.SEGUINDO
 
 
 def test_nunca_completa():
@@ -210,9 +250,10 @@ def test_nunca_completa():
     assert e.target("BTC") == pytest.approx(25)  # cortado (desejado 50)
     # mais espaço: conta dobrou (cap $5000, room $3500)
     e.on_leader_change("A", "BTC", 120, WS, ctx(acc_eq=2000, leader_eq=1000, total=2500))
-    # só o novo acréscimo: 20 * 0.25 = 5 → 30 (não 60)
-    assert e.target("BTC") == pytest.approx(30)
-    assert leg(e, "A").ratio == pytest.approx(0.25)
+    # só o novo acréscimo, na proporção de agora: 20 × (0.5 × 2000 / 1000) = 20 → 45
+    # (não completa o corte antigo: não vai a 120 × 1.0 = 120 nem a 50 + 20)
+    assert e.target("BTC") == pytest.approx(45)
+    assert leg(e, "A").ratio == pytest.approx(45 / 120)
 
 
 def test_aumento_ws_cortado_pelo_teto_moeda():
@@ -258,7 +299,7 @@ def test_moeda_indisponivel():
     e = engine()
     ds = e.on_leader_change("A", "BTC", 10, WS, ctx(coin_info=None))
     assert ds[0].reason == "moeda_indisponivel"
-    assert leg(e, "A").state == LegState.IGNORADA
+    assert leg(e, "A").state == LegState.SEGUINDO and leg(e, "A").ratio == 0
 
 
 def test_moeda_bloqueada():
@@ -281,8 +322,10 @@ def test_patrimonio_lider_zero():
 def test_preco_invalido_sem_divisao_por_zero():
     e = engine()
     ds = e.on_leader_change("A", "BTC", 10, WS, ctx(px=0))
-    assert leg(e, "A").state == LegState.IGNORADA
-    assert ds[0].action == "ignorar"
+    assert ds[0].action == "acompanhar" and ds[0].reason == "preco_invalido"
+    ds = e.on_leader_change("A", "BTC", 12, WS, ctx(px=0))
+    assert ds[0].detail == "preco_invalido"
+    assert e.target("BTC") == 0
 
 
 def test_lider_desconhecido():
@@ -300,7 +343,7 @@ def test_shrink_to_actual():
     assert leg(e, "A").ratio == pytest.approx(0.02)
     ds = e.shrink_to_actual("BTC", 0)
     assert ds[0].reason == "nao_executado"
-    assert leg(e, "A").state == LegState.IGNORADA
+    assert leg(e, "A").state == LegState.SEGUINDO and leg(e, "A").ratio == 0
     assert leg(e, "A").reason == "nao_executado"
     assert e.target("BTC") == 0
 
@@ -324,15 +367,25 @@ def test_shrink_duas_pernas():
     assert leg(e, "B").ratio == pytest.approx(0.015)
 
 
-def test_mark_all_ignored():
+def test_zerar_pernas():
     e = engine()
     e.on_leader_change("A", "BTC", 10, WS, ctx())
     e.on_leader_change("B", "ETH", 10, START, ctx())
-    e.mark_all_ignored("stop")
-    assert all(l.state == LegState.IGNORADA and l.reason == "stop" for l in e.all_legs())
+    e.zerar_pernas("stop")
+    assert all(l.state == LegState.SEGUINDO and l.ratio == 0 and l.reason == "stop"
+               for l in e.all_legs())
     assert len(e.all_legs()) == 2
     assert e.target("BTC") == 0
-    assert e.coins() == set()
+    e.on_leader_change("A", "BTC", 14, WS, ctx())  # copia o próximo aumento
+    assert e.target("BTC") == pytest.approx(0.2)
+
+
+def test_banco_antigo_ignorada_vira_seguindo_zero():
+    pernas = {("A", "BTC"): Leg("A", "BTC", LegState.IGNORADA, 1, 0.05, 10.0, "stop")}
+    e = Engine(risco(), LIDERES, pernas)
+    l = leg(e, "A")
+    assert l.state == LegState.SEGUINDO and l.ratio == 0
+    assert [x.state for x in e.dirty_legs()] == [LegState.SEGUINDO]
 
 
 def test_dirty_e_removed():
@@ -363,7 +416,7 @@ def test_dirty_mark_all_e_shrink():
     e.dirty_legs()
     e.shrink_to_actual("BTC", 0.2)
     assert len(e.dirty_legs()) == 1
-    e.mark_all_ignored("stop")
+    e.zerar_pernas("stop")
     assert e.dirty_legs()[0].reason == "stop"
 
 
@@ -405,11 +458,12 @@ X1 = CoinInfo("X", 1, 10, False)  # sz_decimals grosso
 
 
 def test_abertura_usa_tamanho_arredondado_abaixo_minimo():
-    # 3.8 * 0.05 = 0.19 ($11.40), mas só 0.1 ($6) é enviável → abaixo_minimo
+    # 3.8 * 0.05 = 0.19 ($11.40), mas só 0.1 ($6) é enviável → guarda 0.1, não envia
     e = engine()
     ds = e.on_leader_change("A", "X", 3.8, WS, ctx(px=60, coin_info=X1))
-    assert ds[0].reason == "abaixo_minimo"
-    assert e.target("X") == 0
+    assert "acumula" in ds[0].detail
+    assert e.target("X") == pytest.approx(0.1)
+    assert plan_order("X", e.target("X"), 0, 60, 1) is None
 
 
 def test_abertura_grava_ratio_do_tamanho_arredondado():
@@ -445,7 +499,7 @@ def test_shrink_corta_so_a_perna_do_lider():
     assert [(d.leader, d.reason) for d in ds] == [("B", "nao_executado")]
     assert leg(e, "A").ratio == pytest.approx(0.05)
     assert leg(e, "A").state == LegState.SEGUINDO
-    assert leg(e, "B").state == LegState.IGNORADA and leg(e, "B").reason == "nao_executado"
+    assert leg(e, "B").ratio == 0 and leg(e, "B").reason == "nao_executado"
     e.on_leader_change("A", "BTC", 0, WS, ctx())
     assert e.target("BTC") == 0
 

@@ -162,7 +162,7 @@ def test_startup_pre_existente_nao_copia(tmp_path):
     bot.startup()
     assert ex.account().positions == {}
     leg = store.load_legs()[("A", "BTC")]
-    assert leg.state == LegState.IGNORADA and leg.reason == "pre_existente"
+    assert leg.ratio == 0 and leg.reason == "pre_existente"
 
 
 def test_stop_diario_fecha_e_marca(tmp_path):
@@ -179,7 +179,7 @@ def test_stop_diario_fecha_e_marca(tmp_path):
     assert ex.account().positions == {}
     assert store.get_state("stop_dia") == HOJE
     legs = store.load_legs()
-    assert legs and all(l.state == LegState.IGNORADA and l.reason == "stop"
+    assert legs and all(l.ratio == 0 and l.reason == "stop"
                         for l in legs.values())
     assert feed.stopped == 1
 
@@ -220,7 +220,7 @@ def test_aumento_rejeitado_nao_persegue(tmp_path):
     assert len(ex.sent) == 1 and ex.sent[0].increase
     assert bot.engine.target("BTC") == 0
     leg = store.load_legs()[("A", "BTC")]
-    assert leg.state == LegState.IGNORADA and leg.reason == "nao_executado"
+    assert leg.ratio == 0 and leg.reason == "nao_executado"
     leaders.states[ADDR_A] = LeaderState(10000.0, {"BTC": 10.0}, {})
     bot.reconcile()
     assert len(ex.sent) == 1
@@ -425,7 +425,7 @@ def test_stop_interrompido_por_ctrl_c_grava_stop(tmp_path):
     assert e.value.code == 3
     assert store.get_state("stop_dia") == HOJE
     legs = store.load_legs()
-    assert legs and all(l.state == LegState.IGNORADA and l.reason == "stop"
+    assert legs and all(l.ratio == 0 and l.reason == "stop"
                         for l in legs.values())
     assert feed.stopped == 1
 
@@ -457,7 +457,7 @@ def test_rejeicao_de_b_nao_encolhe_a(tmp_path):
     bot.handle(ws("BTC", 10.0, "B"))
     legs = store.load_legs()
     assert legs[("A", "BTC")].ratio == pytest.approx(0.05)
-    assert legs[("B", "BTC")].state == LegState.IGNORADA
+    assert legs[("B", "BTC")].ratio == 0
     assert legs[("B", "BTC")].reason == "nao_executado"
     bot.handle(ws("BTC", 0.0, "A"))
     assert ex.positions == {}
@@ -560,7 +560,7 @@ def test_stop_resiste_a_falha_de_gravacao(tmp_path, metodo):
     assert any(o.reduce_only for o in ex.sent)
     assert ex.positions == {}
     legs = bot.engine.all_legs()
-    assert legs and all(l.state == LegState.IGNORADA and l.reason == "stop" for l in legs)
+    assert legs and all(l.ratio == 0 and l.reason == "stop" for l in legs)
     assert feed.stopped == 1
 
 
@@ -694,7 +694,7 @@ def test_partida_com_falha_de_abstracao_da_conta_sai_1(tmp_path):
 # ---------- comando fechar ----------
 
 
-def test_fechar_com_confirmacao_zera_e_ignora_pernas(tmp_path, capsys):
+def test_fechar_com_confirmacao_zera_conta_e_pernas(tmp_path, capsys):
     ex = FakeExecutor()
     respostas = []
     bot, store, _, _, _ = make_bot(tmp_path, executor=ex,
@@ -710,7 +710,7 @@ def test_fechar_com_confirmacao_zera_e_ignora_pernas(tmp_path, capsys):
     assert next(o for o in closes if o.coin == "ETH").is_buy
     store2 = Store(tmp_path / "t.db")
     legs = store2.load_legs()
-    assert legs and all(l.state == LegState.IGNORADA and l.reason == "fechar"
+    assert legs and all(l.ratio == 0 and l.reason == "fechar"
                         for l in legs.values())
     store2.close()
     assert "Conta zerada" in capsys.readouterr().out
@@ -770,3 +770,44 @@ def test_main_fechar_chama_comando(tmp_path, monkeypatch):
     monkeypatch.setattr(Bot, "run", lambda self: pytest.fail("não deveria rodar o bot"))
     monkeypatch.setattr(Bot, "fechar", lambda self: 7)
     assert app.main(["fechar"]) == 7
+
+
+# ---------- delta sem zerar ----------
+
+
+def test_pre_existente_copia_aumento_e_reducao(tmp_path):
+    leaders = FakeLeaders({ADDR_A: LeaderState(10000.0, {"BTC": 10.0}, {})})
+    ex = FakeExecutor()
+    bot, store, _, _, _ = make_bot(tmp_path, executor=ex, leaders=leaders)
+    bot.startup()
+    assert ex.positions == {}
+    leaders.states[ADDR_A] = LeaderState(10000.0, {"BTC": 30.0}, {})
+    bot.handle(ws("BTC", 30.0))  # +20 × 0.05 = 1.0
+    assert ex.positions == {"BTC": pytest.approx(1.0)}
+    leaders.states[ADDR_A] = LeaderState(10000.0, {"BTC": 15.0}, {})
+    bot.handle(ws("BTC", 15.0))  # líder vendeu metade
+    assert ex.positions == {"BTC": pytest.approx(0.5)}
+    bot.reconcile()
+    assert ex.positions == {"BTC": pytest.approx(0.5)}
+
+
+def test_apos_stop_novo_dia_nao_reabre_e_copia_aumentos(tmp_path):
+    leaders = FakeLeaders()
+    ex = FakeExecutor()
+    bot, store, _, market, _ = make_bot(tmp_path, executor=ex, leaders=leaders)
+    bot.startup()
+    bot.handle(ws("BTC", 100.0))
+    leaders.states[ADDR_A] = LeaderState(10000.0, {"BTC": 100.0}, {})
+    with pytest.raises(SystemExit):
+        bot.trigger_stop()
+    assert ex.positions == {}
+    # dia seguinte: mesmo banco, líder ainda posicionado
+    store2 = Store(tmp_path / "t.db")
+    bot2, _, _, _, _ = make_bot(tmp_path, executor=ex, leaders=leaders, store=store2,
+                                market=market)
+    bot2.clock = lambda: datetime(2026, 11, 25, 12, 0, tzinfo=timezone.utc)
+    bot2.startup()
+    assert ex.positions == {}
+    leaders.states[ADDR_A] = LeaderState(10000.0, {"BTC": 120.0}, {})
+    bot2.handle(ws("BTC", 120.0))
+    assert ex.positions == {"BTC": pytest.approx(20 * 0.5 * ex.equity / 10000)}

@@ -10,19 +10,25 @@ com tamanho proporcional ao capital e travas de risco.
   e conferência por REST a cada `reconcile_s` segundos).
 - Cada líder recebe uma **fatia** do seu capital (`fatia_pct`; a soma não pode
   passar de 100%). Se o líder usa N% do patrimônio dele, você usa N% da fatia dele.
-- Só copia o que o líder abrir **depois** da partida. Moedas em que ele já estava
-  posicionado ficam **ignoradas até zerar**: o bot só volta a segui-lo naquela
-  moeda depois que ele zerar a posição.
-- Se um líder abre no lado oposto da posição líquida que a conta já tem na moeda
-  (por causa de outro líder), a operação é pulada e a moeda também fica
-  **ignorada até zerar** para esse líder.
+- **Segue o delta, sem esperar o líder zerar.** Se o bot não copiou a abertura
+  (o líder já estava posicionado na partida, a abertura foi perdida, o stop
+  disparou, você rodou `fechar` etc.), a perna começa com **tamanho 0** e passa a
+  copiar os **aumentos seguintes** do líder vistos pelo WebSocket.
+  - Aumento: compra Δ × (fatia × seu patrimônio ÷ patrimônio do líder), com a
+    proporção calculada na hora e cortada pelos tetos.
+  - Redução: vende na mesma proporção da redução do líder (o líder vendeu 50%,
+    o bot vende 50% do que tem naquela perna). Só zera quando o líder zerar.
+- Se um líder aumenta no lado oposto da posição líquida que a conta tem na moeda
+  (por causa de outro líder), **só aquele aumento** é pulado; a perna continua
+  seguindo. O mesmo vale para moeda bloqueada ou indisponível.
 - **Nunca completa depois:** se um teto (de moeda ou de conta) cortou uma abertura
   ou um aumento, a proporção daquela perna é reduzida de vez. O bot não compra a
   diferença mais tarde. Do mesmo modo, uma abertura que ele perdeu (WebSocket caiu,
   bot desligado) não é seguida atrasada; reduções e zeragens perdidas são sempre
   aplicadas.
 - Ordens a mercado (IOC) com slippage máximo configurável. Diferenças abaixo de
-  US$10 não são enviadas (exceto o fechamento total, que sempre vai).
+  US$10 não são enviadas (exceto o fechamento total, que sempre vai): elas se
+  acumulam no alvo e saem quando a soma passar de US$10.
 - Só o dex principal de perpétuos: spot, HIP-3 e vaults são ignorados.
 
 ## Os três modos
@@ -135,10 +141,10 @@ Primeiro pare o bot com Ctrl+C. Depois, no mesmo modo (`MODE` do `.env`):
 
 O comando lista as posições abertas da conta e pede que você digite `FECHAR`.
 Com a confirmação, envia ordens a mercado reduce-only (mesmo slippage máximo do
-bot) e repete até 5 rodadas, com 2 s entre elas, até a conta zerar. Também marca
-todas as pernas como "ignorada até zerar". Assim, quando o bot subir de novo, ele
-não reabre essas posições e só volta a copiar cada líder numa moeda depois que
-o líder zerar e abrir de novo. Se não houver posições, nada é enviado.
+bot) e repete até 5 rodadas, com 2 s entre elas, até a conta zerar. Também põe
+todas as pernas com tamanho 0. Assim, quando o bot subir de novo, ele não reabre
+essas posições e só copia os próximos aumentos dos líderes. Se não houver
+posições, nada é enviado.
 
 Saída `0` quando a conta zerou (ou já estava zerada). Saída `1` se você não
 digitou `FECHAR`, se a conta não pôde ser lida ou se sobrou posição aberta.
@@ -158,9 +164,9 @@ Nesse caso, confira o log e o site da Hyperliquid.
 ### Stop diário
 
 A referência é o patrimônio às 00:00 UTC (ou o do primeiro start do dia, se este for depois) e é mantida ao reiniciar no mesmo dia UTC. Ao disparar, o bot fecha todas as
-posições (reduce-only), marca todas as pernas como "ignorada até zerar", grava
-o dia no banco e encerra com código 3. No dia seguinte (UTC) ele volta a rodar,
-mas só copia aberturas novas.
+posições (reduce-only), põe todas as pernas com tamanho 0, grava o dia no banco
+e encerra com código 3. No dia seguinte (UTC) ele volta a rodar sem reabrir o que
+foi fechado: só copia aberturas novas e os próximos aumentos dos líderes.
 
 O patrimônio é o valor da conta de perps; em contas unificadas (ou portfolio
 margin) soma-se o USDC spot, que é a garantia dos perps. Uma leitura 0 ou

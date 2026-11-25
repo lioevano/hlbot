@@ -420,7 +420,7 @@ class Bot:
         # grava o stop antes de tudo: qualquer falha/Ctrl+C no fechamento ainda impede
         # que o bot volte a operar no mesmo dia UTC. Falha de gravação não impede o
         # fechamento nem a saída.
-        self.engine.mark_all_ignored("stop")
+        self.engine.zerar_pernas("stop")
         try:
             self.store.set_state("stop_dia", self._hoje())
         except Exception:  # noqa: BLE001
@@ -486,8 +486,8 @@ class Bot:
 
     def fechar(self) -> int:
         """Comando `python -m hlbot fechar`: fecha todas as posições da conta (com
-        confirmação) e marca as pernas como ignoradas até o líder zerar, para que o
-        bot não reabra essas posições na próxima partida."""
+        confirmação) e zera o tamanho das pernas, para que o bot não reabra essas
+        posições na próxima partida (só copia os próximos aumentos dos líderes)."""
         try:
             if not self._refresh_mids("fechar"):
                 return 1
@@ -510,7 +510,7 @@ class Bot:
                 if resposta.strip() != "FECHAR":
                     print("Cancelado; nada foi enviado.")
                     return 1
-            self.engine.mark_all_ignored("fechar")
+            self.engine.zerar_pernas("fechar")
             self._persist()
             if not abertas:
                 return 0

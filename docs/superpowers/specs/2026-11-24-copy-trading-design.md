@@ -1,5 +1,7 @@
 # Bot de copy trading de perpétuos na Hyperliquid — Design
 
+> **Atualização 2026-11-25:** as regras de "ignorada até zerar" foram substituídas por "seguindo com tamanho 0" — ver `2026-11-25-delta-sem-zerar-design.md`.
+
 Data: 2026-11-24 · Status: rascunho para aprovação
 
 ## 1. Intenção
