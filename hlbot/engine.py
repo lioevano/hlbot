@@ -1,0 +1,285 @@
+"""Engine: pernas (líder, moeda), alvos da conta e plano de ordem. Lógica pura, sem I/O."""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from typing import Sequence
+
+from hlbot.config import Leader, RiskConfig
+from hlbot.models import CoinInfo, Decision, Leg, LegState, OrderIntent, Source
+from hlbot.risk import account_room_notional, coin_cap_notional
+from hlbot.rounding import round_size
+
+MIN_NOTIONAL = 10.0
+EPS = 1e-12
+
+Key = tuple[str, str]
+
+
+@dataclass
+class Ctx:
+    """Contexto de uma mudança.
+
+    coin_info=None: moeda indisponível na rede de execução.
+    total_notional_now: Σ|alvo × px| de todas as moedas antes desta mudança.
+    """
+    account_equity: float
+    leader_equity: float
+    px: float
+    coin_info: CoinInfo | None
+    total_notional_now: float
+
+
+def _is_zero(x: float) -> bool:
+    return abs(x) < EPS
+
+
+def _sign(x: float) -> int:
+    if _is_zero(x):
+        return 0
+    return 1 if x > 0 else -1
+
+
+class Engine:
+    def __init__(
+        self,
+        risk: RiskConfig,
+        leaders: Sequence[Leader],
+        legs: dict[Key, Leg] | None = None,
+    ) -> None:
+        self._risk = risk
+        self._leaders = {l.nome: l for l in leaders}
+        self._legs: dict[Key, Leg] = {k: replace(v) for k, v in (legs or {}).items()}
+        self._dirty: set[Key] = set()
+        self._removed: set[Key] = set()
+
+    # ---------- consultas ----------
+
+    def target(self, coin: str) -> float:
+        total = sum(
+            l.leader_pos * l.ratio
+            for l in self._legs.values()
+            if l.coin == coin and l.state == LegState.SEGUINDO
+        )
+        return 0.0 if _is_zero(total) else total
+
+    def coins(self) -> set[str]:
+        return {l.coin for l in self._legs.values() if l.state == LegState.SEGUINDO}
+
+    def legs_for(self, coin: str) -> list[Leg]:
+        return [replace(l) for l in self._legs.values() if l.coin == coin]
+
+    def all_legs(self) -> list[Leg]:
+        return [replace(l) for l in self._legs.values()]
+
+    def dirty_legs(self) -> list[Leg]:
+        out = [replace(self._legs[k]) for k in sorted(self._dirty) if k in self._legs]
+        self._dirty.clear()
+        return out
+
+    def removed_legs(self) -> list[Key]:
+        out = sorted(self._removed)
+        self._removed.clear()
+        return out
+
+    # ---------- mutações internas (sempre registradas) ----------
+
+    def _put(self, leg: Leg) -> None:
+        key = (leg.leader, leg.coin)
+        self._legs[key] = leg
+        self._dirty.add(key)
+        self._removed.discard(key)
+
+    def _touch(self, leg: Leg) -> None:
+        self._dirty.add((leg.leader, leg.coin))
+
+    def _remove(self, key: Key) -> None:
+        if self._legs.pop(key, None) is not None:
+            self._removed.add(key)
+            self._dirty.discard(key)
+
+    # ---------- eventos ----------
+
+    def on_leader_change(
+        self, leader: str, coin: str, new_pos: float, source: Source, ctx: Ctx
+    ) -> list[Decision]:
+        if leader not in self._leaders:
+            raise ValueError(f"Líder desconhecido: '{leader}'.")
+        key = (leader, coin)
+        leg = self._legs.get(key)
+        new_side = _sign(new_pos)
+
+        if leg is None:
+            if new_side == 0:
+                return []
+            return [self._open(leader, coin, new_pos, source, ctx)]
+
+        old = leg.leader_pos
+        old_side = _sign(old) or leg.side
+
+        if leg.state == LegState.IGNORADA:
+            if new_side == 0:
+                self._remove(key)
+                return [Decision(leader, coin, "remover", "zeragem", "líder zerou; volta a ser seguível")]
+            if new_side != old_side:
+                # lado mudou: a perna sai e a nova posição é avaliada como abertura
+                # (fora do WS isso resulta em ignorada "perdida"/"pre_existente").
+                self._remove(key)
+                return [self._open(leader, coin, new_pos, source, ctx)]
+            if new_pos != old:
+                leg.leader_pos = new_pos
+                self._touch(leg)
+            return []
+
+        # SEGUINDO
+        if new_side == 0:
+            self._remove(key)
+            return [Decision(leader, coin, "zerar", "zeragem", "líder zerou")]
+
+        if new_side != old_side:
+            if source == Source.WS:
+                old_notional = abs(old * leg.ratio) * ctx.px
+                self._remove(key)
+                return [
+                    self._open(leader, coin, new_pos, source, ctx, freed_notional=old_notional)
+                ]
+            leg.state = LegState.IGNORADA
+            leg.side = new_side
+            leg.leader_pos = new_pos
+            leg.reason = "virada_perdida"
+            self._touch(leg)
+            return [Decision(leader, coin, "ignorar", "virada_perdida", "virada vista fora do WS; alvo 0")]
+
+        if abs(new_pos) < abs(old):
+            leg.leader_pos = new_pos
+            self._touch(leg)
+            return [Decision(leader, coin, "ajustar", "reducao", f"{old} -> {new_pos}")]
+
+        if abs(new_pos) == abs(old):
+            return []
+
+        # aumento
+        current = abs(old) * leg.ratio
+        if source != Source.WS:
+            leg.ratio = current / abs(new_pos)
+            leg.leader_pos = new_pos
+            self._touch(leg)
+            return [Decision(leader, coin, "ajustar", "aumento_perdido", "aumento visto fora do WS; não persegue")]
+
+        desired = (abs(new_pos) - abs(old)) * leg.ratio
+        allowed, cut = desired, ""
+        if ctx.px > 0:
+            fatia = self._leaders[leader].fatia_pct
+            cap_units = coin_cap_notional(self._risk, fatia, ctx.account_equity) / ctx.px - current
+            room_units = account_room_notional(
+                self._risk, ctx.account_equity, ctx.total_notional_now
+            ) / ctx.px
+            if cap_units < allowed:
+                allowed, cut = cap_units, "teto_moeda"
+            if room_units < allowed:
+                allowed, cut = room_units, "teto_conta"
+        else:
+            allowed, cut = 0.0, "preco_invalido"
+        allowed = max(0.0, allowed)
+        leg.ratio = (current + allowed) / abs(new_pos)
+        leg.leader_pos = new_pos
+        self._touch(leg)
+        detail = f"acréscimo {allowed:g} de {desired:g}" + (f" (cortado: {cut})" if cut else "")
+        return [Decision(leader, coin, "ajustar", "aumento", detail)]
+
+    def _open(
+        self,
+        leader: str,
+        coin: str,
+        new_pos: float,
+        source: Source,
+        ctx: Ctx,
+        freed_notional: float = 0.0,
+    ) -> Decision:
+        side = _sign(new_pos)
+
+        def ignore(reason: str, detail: str = "") -> Decision:
+            self._put(Leg(leader, coin, LegState.IGNORADA, side, 0.0, new_pos, reason))
+            return Decision(leader, coin, "ignorar", reason, detail)
+
+        if source != Source.WS:
+            return ignore("pre_existente" if source == Source.STARTUP else "perdida")
+        if ctx.coin_info is None:
+            return ignore("moeda_indisponivel")
+        if not self._risk.moeda_permitida(coin):
+            return ignore("moeda_bloqueada")
+        if ctx.leader_equity <= 0 or ctx.account_equity <= 0:
+            return ignore("patrimonio_invalido")
+        if ctx.px <= 0:
+            return ignore("preco_invalido")
+        current_side = _sign(self.target(coin))
+        if current_side != 0 and current_side != side:
+            return ignore("conflito", "lado oposto ao alvo atual da conta")
+
+        fatia = self._leaders[leader].fatia_pct
+        ratio = fatia / 100 * ctx.account_equity / ctx.leader_equity
+        desired = abs(new_pos) * ratio
+        cap_units = coin_cap_notional(self._risk, fatia, ctx.account_equity) / ctx.px
+        room_units = account_room_notional(
+            self._risk, ctx.account_equity, max(0.0, ctx.total_notional_now - freed_notional)
+        ) / ctx.px
+        size, cut = desired, ""
+        if cap_units < size:
+            size, cut = cap_units, "teto_moeda"
+        if room_units < size:
+            size, cut = room_units, "teto_conta"
+        size = max(0.0, size)
+        if size * ctx.px < MIN_NOTIONAL:
+            return ignore("abaixo_minimo", f"notional {size * ctx.px:.2f} < {MIN_NOTIONAL}")
+        self._put(Leg(leader, coin, LegState.SEGUINDO, side, size / abs(new_pos), new_pos))
+        detail = f"tamanho {size:g} de {desired:g}" + (f" (cortado: {cut})" if cut else "")
+        return Decision(leader, coin, "seguir", "abertura", detail)
+
+    def shrink_to_actual(self, coin: str, actual: float) -> list[Decision]:
+        tgt = self.target(coin)
+        if _is_zero(tgt) or abs(actual) >= abs(tgt):
+            return []
+        if not _is_zero(actual) and _sign(actual) != _sign(tgt):
+            return []
+        factor = 0.0 if _is_zero(actual) else abs(actual) / abs(tgt)
+        out = []
+        for leg in self._legs.values():
+            if leg.coin != coin or leg.state != LegState.SEGUINDO:
+                continue
+            if factor == 0.0:
+                leg.state = LegState.IGNORADA
+                leg.reason = "nao_executado"
+                out.append(Decision(leg.leader, coin, "ignorar", "nao_executado", "aumento não executado"))
+            else:
+                leg.ratio *= factor
+                out.append(Decision(leg.leader, coin, "ajustar", "execucao_parcial", f"fator {factor:g}"))
+            self._touch(leg)
+        return out
+
+    def mark_all_ignored(self, reason: str) -> None:
+        for leg in self._legs.values():
+            leg.state = LegState.IGNORADA
+            leg.reason = reason
+            self._touch(leg)
+
+
+def plan_order(
+    coin: str, target: float, actual: float, px: float, sz_decimals: int
+) -> OrderIntent | None:
+    """Ordem para levar a posição real (`actual`) ao `target`."""
+    delta = round_size(target - actual, sz_decimals)
+    if delta == 0:
+        return None
+    if _is_zero(target):
+        sz = round_size(abs(actual), sz_decimals)
+        if sz == 0:
+            return None
+        return OrderIntent(coin, actual < 0, sz, True, False)
+    if abs(delta) * px < MIN_NOTIONAL:
+        return None
+    if not _is_zero(actual) and _sign(target) != _sign(actual):
+        # lados opostos: primeiro fecha; o resto fica para a próxima sincronização
+        close_sz = round_size(abs(actual), sz_decimals)
+        if close_sz > 0:
+            return OrderIntent(coin, actual < 0, close_sz, True, False)
+    increase = abs(target) > abs(actual)
+    return OrderIntent(coin, delta > 0, abs(delta), not increase, increase)
