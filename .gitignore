@@ -7,3 +7,5 @@ __pycache__/
 config.toml
 .pytest_cache/
 .superpowers/
+.claude/
+*.bak
